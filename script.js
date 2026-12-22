@@ -27,13 +27,19 @@ const d = {};
 selectors.forEach(s => d[s] = el(s));
 
 const projColors = ['#22d3ee', '#34d399', '#facc15', '#fb923c', '#f472b6', '#a78bfa', '#f87171'];
-let calProjects = []; 
-let calHackatimeHours = {}; 
-let calWeightMode = 'project'; 
+let calProjects = [];
+let calHackatimeHours = {};
+let calWeightMode = 'project';
 let calCursor = new Date();
 calCursor.setDate(1);
 let editingProjId = null;
 let selectedColor = projColors[0];
+let calRenderToken = 0;
+let wpRenderToken = 0;
+let cachedSchedule = null;
+let cachedScheduleKey = '';
+
+const sleep = (ms = 20) => new Promise(r => setTimeout(r, ms));
 
 document.addEventListener('DOMContentLoaded', () => {
     initTheme();
@@ -43,8 +49,8 @@ document.addEventListener('DOMContentLoaded', () => {
     initCalendar();
     lucide.createIcons();
     localStorage.setItem("dismissed", false);
-    setInterval(updateClock, 50);
-    setInterval(calc, 50);
+    setInterval(updateClock, 100);
+    setInterval(calc, 250);
     setInterval(() => sync(['heartbeat', 'actual']), 60000);
     setInterval(fillHourly, 5 * 60 * 1000);
 
@@ -78,7 +84,11 @@ async function handleOauth() {
     const usnm = params.get('username');
     const uid = params.get('uid');
 
-    if (!accessToken || !usnm || !key) { cfg = { username: '', authToken: '', targetHours: 2.0 }; localStorage.setItem("h_cfg", JSON.stringify(cfg)); return; }
+    if (!accessToken || !usnm || !key) {
+        cfg = { username: '', authToken: '', targetHours: 2.0 };
+        localStorage.setItem("h_cfg", JSON.stringify(cfg));
+        return;
+    }
 
     try {
         cfg = {
@@ -143,7 +153,7 @@ function initAlert() {
         localStorage.setItem("dismissed", true);
         d.alertBanner.classList.add('hidden');
         audio.pause();
-    })
+    });
 
     d.closeInfoBtn.addEventListener('click', () => d.infoModal.classList.add('hidden'));
 
@@ -187,7 +197,7 @@ function updateToggleUI() {
 }
 
 function syncHackers() {
-    fetch(hackatime + "/api/v1/currently_hacking").then(r => r.json()).then(data => { d.hacking.textContent = data.count });
+    fetch(hackatime + "/api/v1/currently_hacking").then(r => r.json()).then(data => { d.hacking.textContent = data.count; });
 }
 
 function syncLive() {
@@ -203,14 +213,11 @@ async function fillHourly() {
     const storeK = 'h_hourly_cache';
     let final;
 
-    const hourSlots = [];
     const bucke = {};
     for (let i = 23; i >= 0; i--) {
         const h = new Date(now.getTime() - i * 60 * 60 * 1000);
         h.setMinutes(0, 0, 0, 0);
-        const iso = h.toISOString();
-        hourSlots.push(iso);
-        bucke[iso] = 0;
+        bucke[h.toISOString()] = 0;
     }
 
     try {
@@ -236,21 +243,16 @@ async function fillHourly() {
                     const dt = new Date(curr * 1000);
                     dt.setMinutes(0, 0, 0, 0);
                     const key = dt.toISOString();
-
-                    if (key in bucke) {
-                        bucke[key] += delta;
-                    }
+                    if (key in bucke) bucke[key] += delta;
                 }
+                if (i % 150 === 0) await sleep(10);
             }
 
             localStorage.setItem(storeK, JSON.stringify(bucke));
 
             final = Object.entries(bucke).map(([timestamp, seconds]) => {
                 const dt = new Date(timestamp);
-                const hour = dt.toLocaleTimeString([], {
-                    hour: '2-digit', minute: '2-digit', hour12: false
-                });
-
+                const hour = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
                 return { timestamp, hour, seconds, formatted: fmtDur(seconds) };
             });
         }
@@ -264,7 +266,7 @@ async function fillHourly() {
     const td = el('hourlyTotalDisplay');
     if (!final || final.length === 0 || !g) return;
 
-    g.innerHTML = '';
+    const frag = document.createDocumentFragment();
     g.style.gridTemplateColumns = 'repeat(24, minmax(0, 1fr))';
     const maxSec = Math.max(...final.map(item => item.seconds), 1);
     const totSec = final.reduce((acc, curr) => acc + curr.seconds, 0);
@@ -289,8 +291,11 @@ async function fillHourly() {
         bar.style.height = `${ht}%`;
 
         track.appendChild(bar);
-        g.appendChild(track);
+        frag.appendChild(track);
     });
+
+    g.innerHTML = '';
+    g.appendChild(frag);
 }
 
 function loadCfg() {
@@ -341,6 +346,7 @@ function updateClock() {
     const curDay = now.getDate();
     if (curDay !== lastDay) {
         startTimestamp = null;
+        invalidateScheduleCache();
         d.sessionStartDisplay.textContent = "--:--:--";
         fillHourly();
         sync(['actual', 'streak', 'heartbeat', 'potential', 'lb']);
@@ -481,6 +487,74 @@ async function sync(types) {
     });
 }
 
+function invalidateScheduleCache() {
+    cachedSchedule = null;
+    cachedScheduleKey = '';
+}
+
+function getScheduleSync() {
+    const key = `${todayStr()}_${calUpdatedAt}_${calProjects.length}_${calWeightMode}`;
+    if (cachedSchedule && cachedScheduleKey === key) return cachedSchedule;
+    const t = todayStr();
+    const raw = {};
+    const activeDaySet = new Set();
+    let maxEnd = '';
+    calProjects.forEach(p => {
+        if (p.end > maxEnd) maxEnd = p.end;
+        getActiveDays(p, true).forEach(ds => activeDaySet.add(ds));
+    });
+    if (!maxEnd || maxEnd < t) {
+        cachedSchedule = raw;
+        cachedScheduleKey = key;
+        return raw;
+    }
+    const sortedDays = [...activeDaySet].sort();
+    sortedDays.forEach(ds => {
+        raw[ds] = { total: 0, byProj: {} };
+        calProjects.forEach(p => {
+            if (ds >= p.start && ds <= p.end && !p.excludedDates.includes(ds)) {
+                const rate = getDailyRate(p, ds);
+                if (rate > 0) {
+                    raw[ds].byProj[p.id] = rate;
+                    raw[ds].total += rate;
+                }
+            }
+        });
+    });
+    const allDates = [];
+    const cur = new Date(t + 'T00:00:00');
+    const end = new Date(maxEnd + 'T00:00:00');
+    while (cur <= end) {
+        allDates.push(toDateStr(cur));
+        cur.setDate(cur.getDate() + 1);
+    }
+    for (let i = 0; i < allDates.length; i++) {
+        const ds = allDates[i];
+        if (!raw[ds] || raw[ds].total <= 24) continue;
+        const overflow = raw[ds].total - 24;
+        const scale = 24 / raw[ds].total;
+        const carryByProj = {};
+        Object.keys(raw[ds].byProj).forEach(pid => {
+            const orig = raw[ds].byProj[pid];
+            const kept = orig * scale;
+            carryByProj[pid] = orig - kept;
+            raw[ds].byProj[pid] = kept;
+        });
+        raw[ds].total = 24;
+        const nextDs = allDates[i + 1];
+        if (nextDs) {
+            if (!raw[nextDs]) raw[nextDs] = { total: 0, byProj: {} };
+            Object.keys(carryByProj).forEach(pid => {
+                raw[nextDs].byProj[pid] = (raw[nextDs].byProj[pid] || 0) + carryByProj[pid];
+            });
+            raw[nextDs].total += overflow;
+        }
+    }
+    cachedSchedule = raw;
+    cachedScheduleKey = key;
+    return raw;
+}
+
 function calc() {
     const now = Date.now() / 1000;
     if (lastHeartbeatTime) {
@@ -525,10 +599,10 @@ function calc() {
         d.potentialTimeDisplay.textContent = fmtDur(0);
     }
 
-    const todayActive = calProjects.filter(p => {
-        const t = todayStr();
-        return t >= p.start && t <= p.end && !p.excludedDates.includes(t) && getDailyRate(p) > 0;
-    });
+    const tStr = todayStr();
+    const sched = getScheduleSync();
+    const todaySched = sched[tStr];
+    const todayActive = calProjects.filter(p => tStr >= p.start && tStr <= p.end && !p.excludedDates.includes(tStr) && (todaySched?.byProj[p.id] ?? getDailyRate(p, tStr)) > 0);
 
     const singleWrap = el('singleProgressWrap');
     const multiWrap = el('multiProgressWrap');
@@ -538,7 +612,7 @@ function calc() {
         if (singleWrap) singleWrap.classList.add('hidden');
         if (multiWrap) multiWrap.classList.remove('hidden');
 
-        const totalTargetHrs = todayActive.reduce((acc, p) => acc + getDailyRate(p), 0);
+        const totalTargetHrs = todaySched?.total || todayActive.reduce((acc, p) => acc + getDailyRate(p, tStr), 0);
         const totalDoneHrs = todayActive.reduce((acc, p) => acc + getTodayDoneHours(p), 0);
         const overallPct = totalTargetHrs > 0 ? (totalDoneHrs / totalTargetHrs) * 100 : 0;
 
@@ -547,9 +621,9 @@ function calc() {
         checkCelebrations(totalDoneHrs * 3600, totalTargetHrs * 3600);
 
         if (multiWrap) {
-            multiWrap.innerHTML = '';
+            const frag = document.createDocumentFragment();
             todayActive.forEach(p => {
-                const rate = getDailyRate(p);
+                const rate = todaySched?.byProj[p.id] ?? getDailyRate(p, tStr);
                 const done = getTodayDoneHours(p);
                 const pct = rate > 0 ? Math.min(100, (done / rate) * 100) : 0;
 
@@ -567,8 +641,10 @@ function calc() {
                         <div class="h-full transition-all duration-300" style="width:${pct}%; background:${p.color}"></div>
                     </div>
                 `;
-                multiWrap.appendChild(row);
+                frag.appendChild(row);
             });
+            multiWrap.innerHTML = '';
+            multiWrap.appendChild(frag);
         }
     } else {
         if (singleWrap) singleWrap.classList.remove('hidden');
@@ -578,10 +654,7 @@ function calc() {
         let label = '';
 
         if (todayActive.length > 0 && calWeightMode === 'total') {
-            const totalRem = calProjects.reduce((acc, p) => acc + Math.max(0, p.goalHours - getWorkedHours(p)), 0);
-            const activeDaySet = new Set();
-            calProjects.forEach(p => getActiveDays(p, true).forEach(ds => activeDaySet.add(ds)));
-            const totalDailyHrs = activeDaySet.size > 0 ? totalRem / activeDaySet.size : 0;
+            const totalDailyHrs = todaySched?.total || 0;
             if (totalDailyHrs > 0) {
                 target = totalDailyHrs * 3600;
                 label = 'Today\'s Goal';
@@ -750,6 +823,7 @@ function applyRemoteCalendar(data) {
         }));
         if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
         calUpdatedAt = remoteTs || Date.now();
+        invalidateScheduleCache();
 
         localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
         localStorage.setItem('h_cal_mode', calWeightMode);
@@ -779,17 +853,20 @@ function loadCalState() {
         calHackatimeRangeHours = JSON.parse(localStorage.getItem('h_cal_ht_range') || '{}') || {};
         calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
         calUpdatedAt = Number(localStorage.getItem('h_cal_ts')) || (calProjects.length ? Date.now() : 0);
+        invalidateScheduleCache();
     } catch {
         calProjects = [];
         calHackatimeHours = {};
         calHackatimeRangeHours = {};
         calWeightMode = 'project';
         calUpdatedAt = 0;
+        invalidateScheduleCache();
     }
 }
 
 function saveCalState() {
     calUpdatedAt = Date.now();
+    invalidateScheduleCache();
     localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
     localStorage.setItem('h_cal_ht_hours', JSON.stringify(calHackatimeHours));
     localStorage.setItem('h_cal_ht_range', JSON.stringify(calHackatimeRangeHours));
@@ -938,8 +1015,10 @@ function importCalConfig(file) {
                 mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [String(p.name || 'untitled')],
                 start: p.start || todayStr(),
                 end: p.end || todayStr(),
+                countFrom: p.countFrom || '',
                 goalHours: parseFloat(p.goalHours) || 0,
                 excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+                weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
                 color: p.color || projColors[0]
             }));
             if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
@@ -953,7 +1032,7 @@ function importCalConfig(file) {
     reader.readAsText(file);
 }
 
-function switchTab(tab) {
+async function switchTab(tab) {
     const isCal = tab === 'calendar';
     const statsView = el('statsView');
     const calView = el('calendarView');
@@ -977,14 +1056,14 @@ function switchTab(tab) {
     }
 
     if (isCal) {
+        await sleep(20);
         syncTodayProjectHours();
-        renderCalendar();
+        await renderCalendar();
     }
 }
 
 function initCalendar() {
     loadCalState();
-    loadCalFromKV();
 
     el('tabStatsBtn')?.addEventListener('click', () => switchTab('stats'));
     el('tabCalendarBtn')?.addEventListener('click', () => switchTab('calendar'));
@@ -1000,7 +1079,7 @@ function initCalendar() {
     });
     el('calSyncProjectsBtn')?.addEventListener('click', async () => {
         await Promise.all([syncHackatimeProjects(), syncTodayProjectHours()]);
-        renderCalendar();
+        await renderCalendar();
     });
 
     el('weightModeBtn')?.addEventListener('click', () => {
@@ -1117,6 +1196,7 @@ function saveProjectFromModal() {
             countFrom,
             goalHours,
             excludedDates: [],
+            weights: {},
             color: selectedColor
         });
     }
@@ -1155,17 +1235,22 @@ async function loadProjectsForRange(startDate, endDate) {
         calHackatimeRangeHours[rangeKey] = rangeMap;
         saveCalState();
 
-        sel.innerHTML = list.length
-            ? '<option value="">pick from hackatime...</option>'
-            : '<option value="">no projects found in this date range</option>';
+        const frag = document.createDocumentFragment();
+        const def = document.createElement('option');
+        def.value = '';
+        def.textContent = list.length ? 'pick from hackatime...' : 'no projects found in this date range';
+        frag.appendChild(def);
 
         list.forEach(p => {
             const sec = p.total_seconds || p.seconds || 0;
             const opt = document.createElement('option');
             opt.value = p.name;
             opt.textContent = `${p.name} (${fmtHrs(sec / 3600)})`;
-            sel.appendChild(opt);
+            frag.appendChild(opt);
         });
+
+        sel.innerHTML = '';
+        sel.appendChild(frag);
     } catch (e) {
         console.warn('range project fetch failed:', e);
         sel.innerHTML = '<option value="">failed to load projects for range</option>';
@@ -1306,20 +1391,30 @@ function getDailyRate(proj, ds = todayStr()) {
     return rem * (getProjectWeight(proj, ds) / totalWeight);
 }
 
-function buildDaySchedule() {
+async function buildDayScheduleAsync(token) {
     const t = todayStr();
     const raw = {};
     const activeDaySet = new Set();
     let maxEnd = '';
-    calProjects.forEach(p => {
+
+    for (let i = 0; i < calProjects.length; i++) {
+        const p = calProjects[i];
         if (p.end > maxEnd) maxEnd = p.end;
         getActiveDays(p, true).forEach(ds => activeDaySet.add(ds));
-    });
+        if ((i + 1) % 20 === 0) {
+            await sleep(20);
+            if (token !== undefined && token !== calRenderToken) return null;
+        }
+    }
+
     if (!maxEnd || maxEnd < t) return raw;
+
     const sortedDays = [...activeDaySet].sort();
-    sortedDays.forEach(ds => {
+    for (let i = 0; i < sortedDays.length; i++) {
+        const ds = sortedDays[i];
         raw[ds] = { total: 0, byProj: {} };
-        calProjects.forEach(p => {
+        for (let j = 0; j < calProjects.length; j++) {
+            const p = calProjects[j];
             if (ds >= p.start && ds <= p.end && !p.excludedDates.includes(ds)) {
                 const rate = getDailyRate(p, ds);
                 if (rate > 0) {
@@ -1327,8 +1422,13 @@ function buildDaySchedule() {
                     raw[ds].total += rate;
                 }
             }
-        });
-    });
+        }
+        if ((i + 1) % 20 === 0) {
+            await sleep(20);
+            if (token !== undefined && token !== calRenderToken) return null;
+        }
+    }
+
     const allDates = [];
     const cur = new Date(t + 'T00:00:00');
     const end = new Date(maxEnd + 'T00:00:00');
@@ -1339,52 +1439,65 @@ function buildDaySchedule() {
 
     for (let i = 0; i < allDates.length; i++) {
         const ds = allDates[i];
-        if (!raw[ds] || raw[ds].total <= 24) continue;
-
-        const overflow = raw[ds].total - 24;
-        const scale = 24 / raw[ds].total;
-        const carryByProj = {};
-        Object.keys(raw[ds].byProj).forEach(pid => {
-            const orig = raw[ds].byProj[pid];
-            const kept = orig * scale;
-            carryByProj[pid] = orig - kept;
-            raw[ds].byProj[pid] = kept;
-        });
-        raw[ds].total = 24;
-        const nextDs = allDates[i + 1];
-        if (nextDs) {
-            if (!raw[nextDs]) raw[nextDs] = { total: 0, byProj: {} };
-            Object.keys(carryByProj).forEach(pid => {
-                raw[nextDs].byProj[pid] = (raw[nextDs].byProj[pid] || 0) + carryByProj[pid];
+        if (raw[ds] && raw[ds].total > 24) {
+            const overflow = raw[ds].total - 24;
+            const scale = 24 / raw[ds].total;
+            const carryByProj = {};
+            Object.keys(raw[ds].byProj).forEach(pid => {
+                const orig = raw[ds].byProj[pid];
+                const kept = orig * scale;
+                carryByProj[pid] = orig - kept;
+                raw[ds].byProj[pid] = kept;
             });
-            raw[nextDs].total += overflow;
+            raw[ds].total = 24;
+            const nextDs = allDates[i + 1];
+            if (nextDs) {
+                if (!raw[nextDs]) raw[nextDs] = { total: 0, byProj: {} };
+                Object.keys(carryByProj).forEach(pid => {
+                    raw[nextDs].byProj[pid] = (raw[nextDs].byProj[pid] || 0) + carryByProj[pid];
+                });
+                raw[nextDs].total += overflow;
+            }
+        }
+        if ((i + 1) % 20 === 0) {
+            await sleep(20);
+            if (token !== undefined && token !== calRenderToken) return null;
         }
     }
 
+    cachedSchedule = raw;
+    cachedScheduleKey = `${t}_${calUpdatedAt}_${calProjects.length}_${calWeightMode}`;
     return raw;
 }
 
-function renderCalendar() {
+async function renderCalendar() {
+    const token = ++calRenderToken;
     el('weightModeBtn').textContent = calWeightMode === 'project' ? 'Per-Project' : 'Total';
 
     const listEl = el('calProjectList');
-    listEl.innerHTML = '';
-    let globalRem = 0;
-    const activeDaySet = new Set();
+    const grid = el('calGrid');
+    if (!listEl || !grid) return;
 
-    calProjects.forEach(p => {
+    const schedule = await buildDayScheduleAsync(token);
+    if (!schedule || token !== calRenderToken) return;
+
+    const tStr = todayStr();
+    const listFrag = document.createDocumentFragment();
+    let opCount = 0;
+
+    for (let i = 0; i < calProjects.length; i++) {
+        const p = calProjects[i];
         const worked = getWorkedHours(p);
         const rem = Math.max(0, p.goalHours - worked);
-        const rate = getDailyRate(p);
         const daysLeft = getActiveDays(p, true);
         const doneToday = getTodayDoneHours(p);
-        const todayInRange = todayStr() >= p.start && todayStr() <= p.end && !p.excludedDates.includes(todayStr());
-        const cardRate = todayInRange ? getDailyRate(p, todayStr()) : (daysLeft.length > 0 ? rem / daysLeft.length : 0);
+        const todayInRange = tStr >= p.start && tStr <= p.end && !p.excludedDates.includes(tStr);
+        const cardRate = todayInRange
+            ? (schedule[tStr]?.byProj[p.id] ?? getDailyRate(p, tStr))
+            : (daysLeft.length > 0 ? rem / daysLeft.length : 0);
         const cardRateLabel = todayInRange
             ? `${fmtHrs(doneToday)} / ${fmtHrs(cardRate)} today`
             : `~${fmtHrs(cardRate)}/day avg`;
-        globalRem += rem;
-        daysLeft.forEach(dStr => activeDaySet.add(dStr));
 
         const card = document.createElement('div');
         card.className = 'p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex flex-col gap-1 cursor-pointer hover:border-zinc-400 dark:hover:border-zinc-600 transition-colors';
@@ -1407,27 +1520,30 @@ function renderCalendar() {
                 <div class="h-full" style="width:${pct}%; background:${p.color}"></div>
             </div>
         `;
-        listEl.appendChild(card);
-    });
+        listFrag.appendChild(card);
 
-    const totalDailyRate = activeDaySet.size > 0 ? globalRem / activeDaySet.size : 0;
+        if (++opCount % 20 === 0) {
+            await sleep(20);
+            if (token !== calRenderToken) return;
+        }
+    }
+
+    listEl.innerHTML = '';
+    listEl.appendChild(listFrag);
+
     const totalDoneToday = actualTotalSeconds / 3600;
-
     const y = calCursor.getFullYear();
     const m = calCursor.getMonth();
     el('calMonthLabel').textContent = calCursor.toLocaleDateString([], { month: 'long', year: 'numeric' });
 
-    const grid = el('calGrid');
-    grid.innerHTML = '';
-
+    const gridFrag = document.createDocumentFragment();
     const firstDay = new Date(y, m, 1).getDay();
     const daysInMonth = new Date(y, m + 1, 0).getDate();
-    const tStr = todayStr();
 
     for (let i = 0; i < firstDay; i++) {
         const blank = document.createElement('div');
         blank.className = 'min-h-[68px] sm:min-h-[82px] rounded bg-zinc-100/40 dark:bg-zinc-950/40 border border-transparent';
-        grid.appendChild(blank);
+        gridFrag.appendChild(blank);
     }
 
     for (let day = 1; day <= daysInMonth; day++) {
@@ -1443,19 +1559,26 @@ function renderCalendar() {
         } ${isPast ? 'opacity-50' : ''}`;
         cell.addEventListener('click', () => openDayModal(ds));
 
-        let dayTotal = 0;
+        const sched = schedule[ds];
+        const showTotal = sched ? sched.total : 0;
         const items = [];
+
         calProjects.forEach(p => {
             if (ds >= p.start && ds <= p.end) {
                 const excluded = p.excludedDates.includes(ds);
-                const rate = excluded ? 0 : getDailyRate(p, ds);
+                const rate = excluded ? 0 : (sched?.byProj[p.id] ?? 0);
                 const done = isToday ? getTodayDoneHours(p) : 0;
-                dayTotal += rate;
                 items.push({ p, excluded, rate, done });
             }
         });
 
-        const schedule = buildDaySchedule();
+        const top = document.createElement('div');
+        top.className = 'flex items-center justify-between font-bold';
+        const totalText = isToday && showTotal > 0
+            ? `${fmtHrs(totalDoneToday)}/${fmtHrs(showTotal)}`
+            : (showTotal > 0 ? fmtHrs(showTotal) : '');
+        top.innerHTML = `<span class="${isToday ? 'text-cyan-400' : 'text-zinc-400'}">${day}</span>${totalText ? `<span class="text-[10px] text-zinc-600 dark:text-zinc-200">${totalText}</span>` : ''}`;
+        cell.appendChild(top);
 
         if (calWeightMode === 'project') {
             items.forEach(({ p, excluded, rate, done }) => {
@@ -1467,8 +1590,8 @@ function renderCalendar() {
                 row.innerHTML = `<span class="truncate">${p.name}</span><span>${label}</span>`;
                 cell.appendChild(row);
             });
-        } else if (!isPast && activeDaySet.has(ds) && totalDailyRate > 0) {
-            const activeItems = items.filter(x => !x.excluded);
+        } else if (!isPast && showTotal > 0) {
+            const activeItems = items.filter(x => !x.excluded && x.rate > 0);
             const sumRates = activeItems.reduce((acc, x) => acc + x.rate, 0);
             const barWrap = document.createElement('div');
             barWrap.className = 'w-full h-2 rounded-full overflow-hidden flex bg-zinc-200 dark:bg-zinc-900 mt-auto';
@@ -1485,13 +1608,21 @@ function renderCalendar() {
             const pill = document.createElement('div');
             pill.className = 'px-1 py-0.5 rounded text-[10px] bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-center font-medium';
             pill.textContent = isToday
-                ? `${fmtHrs(totalDoneToday)} / ${fmtHrs(totalDailyRate)}`
+                ? `${fmtHrs(totalDoneToday)} / ${fmtHrs(showTotal)}`
                 : `${activeItems.length} project(s)`;
             cell.appendChild(pill);
         }
 
-        grid.appendChild(cell);
+        gridFrag.appendChild(cell);
+
+        if (day % 12 === 0) {
+            await sleep(20);
+            if (token !== calRenderToken) return;
+        }
     }
+
+    grid.innerHTML = '';
+    grid.appendChild(gridFrag);
 }
 
 function openDayModal(ds) {
@@ -1503,6 +1634,7 @@ function openDayModal(ds) {
     if (active.length === 0) {
         body.innerHTML = '<p class="text-xs text-zinc-500">No projects scheduled on this day.</p>';
     } else {
+        const frag = document.createDocumentFragment();
         active.forEach(p => {
             const excluded = p.excludedDates.includes(ds);
             const row = document.createElement('div');
@@ -1523,8 +1655,9 @@ function openDayModal(ds) {
                 renderCalendar();
                 openDayModal(ds);
             });
-            body.appendChild(row);
+            frag.appendChild(row);
         });
+        body.appendChild(frag);
     }
 
     el('dayModal').classList.remove('hidden');
@@ -1622,7 +1755,7 @@ function applyWeightBrush(proj, targetDs) {
         let next = cur;
         if (wpMode === 'add') next = cur + val * factor;
         else if (wpMode === 'sub') next = Math.max(0, cur - val * factor);
-        else if (wpMode === 'set') next = val; // sets exact value across radius
+        else if (wpMode === 'set') next = val;
         proj.weights[ds] = Math.round(next * 100) / 100;
     };
 
@@ -1645,11 +1778,11 @@ function applyWeightBrush(proj, targetDs) {
     renderWeightPainter();
 }
 
-function renderWeightPainter() {
+async function renderWeightPainter() {
+    const token = ++wpRenderToken;
     const p = calProjects.find(x => x.id === wpProjId);
     const wrap = el('wpMonthsContainer');
     if (!p || !wrap) return;
-    wrap.innerHTML = '';
 
     const rem = Math.max(0, p.goalHours - getWorkedHours(p));
     el('weightModalSub').textContent = `Remaining: ${fmtHrs(rem)} · Drag dots to paint weights (excluded days stay off).`;
@@ -1662,7 +1795,6 @@ function renderWeightPainter() {
     if (!wpCursor || wpCursor < minMonth) wpCursor = new Date(minMonth);
     if (wpCursor > maxMonth) wpCursor = new Date(maxMonth);
 
-    // build up to 2 consecutive months starting at wpCursor
     const months = [];
     for (let i = 0; i < 2; i++) {
         const mDate = new Date(wpCursor.getFullYear(), wpCursor.getMonth() + i, 1);
@@ -1688,8 +1820,11 @@ function renderWeightPainter() {
     const activeDays = getActiveDays(p, false);
     const maxW = Math.max(1, ...activeDays.map(ds => getProjectWeight(p, ds)));
     const hoverInfo = el('wpHoverInfo');
+    const wrapFrag = document.createDocumentFragment();
 
-    months.forEach((mCursor) => {
+    let opCount = 0;
+    for (let mi = 0; mi < months.length; mi++) {
+        const mCursor = months[mi];
         const y = mCursor.getFullYear();
         const m = mCursor.getMonth();
 
@@ -1752,9 +1887,17 @@ function renderWeightPainter() {
             }
 
             grid.appendChild(dot);
+
+            if (++opCount % 20 === 0) {
+                await sleep(20);
+                if (token !== wpRenderToken) return;
+            }
         }
 
         monthBox.appendChild(grid);
-        wrap.appendChild(monthBox);
-    });
+        wrapFrag.appendChild(monthBox);
+    }
+
+    wrap.innerHTML = '';
+    wrap.appendChild(wrapFrag);
 }
