@@ -540,7 +540,7 @@ function calc() {
         const totalDoneHrs = todayActive.reduce((acc, p) => acc + getTodayDoneHours(p), 0);
         const overallPct = totalTargetHrs > 0 ? (totalDoneHrs / totalTargetHrs) * 100 : 0;
 
-        if (progLabel) progLabel.textContent = `Calendar (${todayActive.length} active)`;
+        if (progLabel) progLabel.textContent = `Today's Goal`;
         d.progressText.textContent = `${overallPct.toFixed(1)}% (${fmtHrs(totalDoneHrs)} / ${fmtHrs(totalTargetHrs)} Target)`;
 
         if (multiWrap) {
@@ -581,7 +581,7 @@ function calc() {
             const totalDailyHrs = activeDaySet.size > 0 ? totalRem / activeDaySet.size : 0;
             if (totalDailyHrs > 0) {
                 target = totalDailyHrs * 3600;
-                label = 'Calendar Total';
+                label = 'Today\'s Goal';
             }
         }
 
@@ -1071,7 +1071,7 @@ function getDailyRate(proj) {
 }
 
 function renderCalendar() {
-    el('weightModeBtn').textContent = calWeightMode === 'project' ? 'Mode: Per-Project' : 'Mode: Total Time';
+    el('weightModeBtn').textContent = calWeightMode === 'project' ? 'Per-Project' : 'Total';
 
     const listEl = el('calProjectList');
     listEl.innerHTML = '';
@@ -1194,7 +1194,7 @@ function renderCalendar() {
             pill.className = 'px-1 py-0.5 rounded text-[10px] bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-center font-medium';
             pill.textContent = isToday
                 ? `${fmtHrs(totalDoneToday)} / ${fmtHrs(totalDailyRate)}`
-                : `${activeItems.length} active`;
+                : `${activeItems.length} project(s)`;
             cell.appendChild(pill);
         }
 
