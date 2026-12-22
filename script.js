@@ -747,6 +747,10 @@ function connectKvSocket() {
 function pushCalToKV() {
     const path = getKvPath();
     if (!path) return;
+    if (calProjects.length === 0 && !confirm('Calendar is empty. Overwrite saved cloud calendar?')) {
+        setKvStatus('aborted');
+        return;
+    }
     clearTimeout(kvSaveTimer);
     setKvStatus('saving...');
     kvSaveTimer = setTimeout(async () => {
@@ -795,6 +799,7 @@ function loadCalState() {
             ...p,
             mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
             excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+            weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
             countFrom: p.countFrom || ''
         })) : [];
         calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}') || {};
@@ -985,24 +990,6 @@ function openProjectModal(projId) {
     el('projNameInput').value = p ? p.name : '';
     el('projMappedInput').value = p ? p.mapped.join(', ') : '';
     el('openWeightPainterBtn')?.classList.toggle('hidden', !p);
-    const startVal = p ? p.start : todayStr();
-    const defEnd = new Date();
-    defEnd.setDate(defEnd.getDate() + 14);
-    const endVal = p ? p.end : toDateStr(defEnd);
-    el('projStartInput').value = startVal;
-    el('projEndInput').value = endVal;
-    el('projGoalInput').value = p ? p.goalHours : '';
-    selectedColor = p ? p.color : projColors[calProjects.length % projColors.length];
-    updateColorPickerUI();
-    el('deleteProjBtn').classList.toggle('hidden', !p);
-    el('projectModal').classList.remove('hidden');
-    loadProjectsForRange(startVal, endVal);
-}function openProjectModal(projId) {
-    editingProjId = projId;
-    const p = projId ? calProjects.find(x => x.id === projId) : null;
-    el('projModalTitle').textContent = p ? 'Edit Project' : 'Add Project';
-    el('projNameInput').value = p ? p.name : '';
-    el('projMappedInput').value = p ? p.mapped.join(', ') : '';
     const startVal = p ? p.start : todayStr();
     const defEnd = new Date();
     defEnd.setDate(defEnd.getDate() + 14);
