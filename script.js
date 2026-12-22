@@ -806,7 +806,24 @@ function populateHackatimeSelect() {
     const sel = el('projHackatimeSelect');
     if (!sel) return;
     const names = Object.keys(calHackatimeHours).sort((a, b) => a.localeCompare(b));
-    sel.innerHTML = '<option value="">pick from hackatime...</option>';
+    sel.innerHTML = names.length
+        ? '<option value="">pick from hackatime...</option>'
+        : '<option value="">no projects synced yet</option>';
+    names.forEach(n => {
+        const opt = document.createElement('option');
+        opt.value = n;
+        opt.textContent = `${n} (${fmtHrs(calHackatimeHours[n] / 3600)})`;
+        sel.appendChild(opt);
+    });
+}
+
+function populateHackatimeSelect() {
+    const sel = el('projHackatimeSelect');
+    if (!sel) return;
+    const names = Object.keys(calHackatimeHours).sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = names.length
+        ? '<option value="">pick from hackatime...</option>'
+        : '<option value="">no projects synced yet</option>';
     names.forEach(n => {
         const opt = document.createElement('option');
         opt.value = n;
@@ -816,24 +833,56 @@ function populateHackatimeSelect() {
 }
 
 async function syncHackatimeProjects() {
-    if (!cfg.username || locks.projects) return;
+    if (!cfg.username && !cfg.uid) return;
+    if (locks.projects) return;
     locks.projects = true;
+
     const btn = el('calSyncProjectsBtn');
     btn?.classList.add('opacity-50');
+
+    const token = cfg.oauthToken || cfg.authToken;
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const uidOrName = encodeURIComponent(cfg.uid || cfg.username);
+    const uname = encodeURIComponent(cfg.username);
+
+    const urls = [
+        `${hackatime}/api/v1/users/${uidOrName}/stats?features=projects`,
+        `${hackatime}/api/v1/users/${uname}/stats?features=projects`,
+        `${hackatime}/api/hackatime/v1/users/current/statusbar/today`
+    ];
+
     try {
-        const headers = cfg.oauthToken || cfg.authToken ? { 'Authorization': `Bearer ${cfg.oauthToken || cfg.authToken}` } : {};
-        const res = await fetch(`${hackatime}/api/v1/users/${encodeURIComponent(cfg.username)}/stats?features=projects`, { headers });
-        if (res.ok) {
-            const json = await res.json();
-            const list = json?.data?.projects || [];
-            const map = {};
-            list.forEach(p => {
-                if (p.name) map[p.name] = p.total_seconds || 0;
-            });
+        const map = { ...calHackatimeHours };
+        let foundAny = false;
+
+        for (const url of urls) {
+            try {
+                const res = await fetch(url, { headers });
+                if (!res.ok) continue;
+                const json = await res.json();
+                const list = json?.data?.projects || json?.projects || [];
+                if (Array.isArray(list) && list.length > 0) {
+                    list.forEach(p => {
+                        if (p.name) {
+                            const sec = p.total_seconds || p.seconds || 0;
+                            if (sec > 0 || !(p.name in map)) map[p.name] = sec;
+                        }
+                    });
+                    foundAny = true;
+                    break;
+                }
+            } catch (innerErr) {
+                console.warn('project sync attempt failed:', url, innerErr);
+            }
+        }
+
+        if (foundAny) {
             calHackatimeHours = map;
             saveCalState();
             populateHackatimeSelect();
             if (el('calendarView').style.display === 'flex') renderCalendar();
+        } else {
+            console.warn('no projects returned from hackatime endpoints');
         }
     } catch (e) {
         console.error('failed syncing hackatime projects:', e);
