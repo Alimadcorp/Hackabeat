@@ -1261,6 +1261,11 @@ function renderCalendar() {
         const rate = getDailyRate(p);
         const daysLeft = getActiveDays(p, true);
         const doneToday = getTodayDoneHours(p);
+        const todayInRange = todayStr() >= p.start && todayStr() <= p.end && !p.excludedDates.includes(todayStr());
+        const cardRate = todayInRange ? getDailyRate(p, todayStr()) : (daysLeft.length > 0 ? rem / daysLeft.length : 0);
+        const cardRateLabel = todayInRange
+            ? `${fmtHrs(doneToday)} / ${fmtHrs(cardRate)} today`
+            : `~${fmtHrs(cardRate)}/day avg`;
         globalRem += rem;
         daysLeft.forEach(dStr => activeDaySet.add(dStr));
 
@@ -1275,7 +1280,7 @@ function renderCalendar() {
                     <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${p.color}"></span>
                     ${p.name}
                 </span>
-                <span class="text-zinc-500 font-normal">${fmtHrs(doneToday)} / ${fmtHrs(rate)} today</span>
+                <span class="text-zinc-500 font-normal">${cardRateLabel}</span>
             </div>
             <div class="flex justify-between text-[11px] text-zinc-500">
                 <span>${fmtHrs(worked)} / ${fmtHrs(p.goalHours)}</span>
@@ -1326,7 +1331,7 @@ function renderCalendar() {
         calProjects.forEach(p => {
             if (ds >= p.start && ds <= p.end) {
                 const excluded = p.excludedDates.includes(ds);
-                const rate = excluded ? 0 : getDailyRate(p);
+                const rate = excluded ? 0 : getDailyRate(p, ds);
                 const done = isToday ? getTodayDoneHours(p) : 0;
                 dayTotal += rate;
                 items.push({ p, excluded, rate, done });
