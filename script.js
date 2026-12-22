@@ -305,6 +305,7 @@ function loadCfg() {
             sync(['actual', 'streak', 'heartbeat', 'potential', 'lb']);
             syncHackatimeProjects();
             loadCalFromKV();
+            connectKvSocket();
             syncLive();
             syncHackers();
             setTimeout(() => sync(['lb']), 2 * 60 * 1000);
@@ -661,6 +662,39 @@ async function ensureKvKey() {
 
 let kvSocket = null;
 let kvReconnectTimer = null;
+
+async function loadCalFromKV() {
+    const path = getKvPath();
+    if (!path) return;
+    setKvStatus('syncing...');
+    try {
+        const res = await fetch(`${KV_URL}/get?key=${encodeURIComponent(KV_KEY)}&path=${encodeURIComponent(path)}`);
+        if (res.status === 404) {
+            setKvStatus(calProjects.length ? 'local only' : 'new');
+            return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const data = json?.data ?? json?.value ?? json;
+        if (data && Array.isArray(data.projects)) {
+            calProjects = data.projects.map(p => ({
+                ...p,
+                mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
+                excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+                weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
+                countFrom: p.countFrom || ''
+            }));
+            if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
+            localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
+            localStorage.setItem('h_cal_mode', calWeightMode);
+            if (el('calendarView')?.style.display === 'flex') renderCalendar();
+            setKvStatus('synced');
+        }
+    } catch (e) {
+        console.warn('kv load failed:', e);
+        setKvStatus('offline');
+    }
+}
 
 function connectKvSocket() {
     const path = getKvPath();
