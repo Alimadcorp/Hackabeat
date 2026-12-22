@@ -550,6 +550,8 @@ function fmtDur(s) {
     return r;
 }
 
+// ---------- calendar & project commitments ----------
+
 function toDateStr(dt) {
     const y = dt.getFullYear();
     const m = String(dt.getMonth() + 1).padStart(2, '0');
@@ -569,14 +571,15 @@ function fmtHrs(h) {
     return mins > 0 ? `${whole}h ${mins}m` : `${whole}h`;
 }
 
+let calTodayProjectSec = {}; // { [projectNameLower]: seconds }
+
 function loadCalState() {
     try {
         const rawProj = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
         calProjects = Array.isArray(rawProj) ? rawProj.map(p => ({
             ...p,
-            mapped: Array.isArray(p.mapped) ? p.mapped : [p.name],
-            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
-            doneDates: Array.isArray(p.doneDates) ? p.doneDates : []
+            mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
+            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : []
         })) : [];
         calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}') || {};
         calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
@@ -595,7 +598,7 @@ function saveCalState() {
 
 function exportCalConfig() {
     const payload = {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         mode: calWeightMode,
         projects: calProjects
@@ -626,9 +629,7 @@ function importCalConfig(file) {
                 start: p.start || todayStr(),
                 end: p.end || todayStr(),
                 goalHours: parseFloat(p.goalHours) || 0,
-                manualWorked: parseFloat(p.manualWorked) || 0,
                 excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
-                doneDates: Array.isArray(p.doneDates) ? p.doneDates : [],
                 color: p.color || projColors[0]
             }));
             if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
@@ -665,7 +666,10 @@ function switchTab(tab) {
             : 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors flex items-center gap-1';
     }
 
-    if (isCal) renderCalendar();
+    if (isCal) {
+        syncTodayProjectHours();
+        renderCalendar();
+    }
 }
 
 function initCalendar() {
@@ -683,7 +687,10 @@ function initCalendar() {
         calCursor.setMonth(calCursor.getMonth() + 1);
         renderCalendar();
     });
-    el('calSyncProjectsBtn')?.addEventListener('click', syncHackatimeProjects);
+    el('calSyncProjectsBtn')?.addEventListener('click', async () => {
+        await Promise.all([syncHackatimeProjects(), syncTodayProjectHours()]);
+        renderCalendar();
+    });
 
     el('calExportBtn')?.addEventListener('click', exportCalConfig);
     el('calImportBtn')?.addEventListener('click', () => el('calImportInput')?.click());
@@ -702,6 +709,15 @@ function initCalendar() {
     el('closeProjModalBtn')?.addEventListener('click', () => el('projectModal').classList.add('hidden'));
     el('closeDayModalBtn')?.addEventListener('click', () => el('dayModal').classList.add('hidden'));
 
+    // reload hackatime projects scoped to the selected date range
+    const onRangeChange = () => {
+        const s = el('projStartInput').value;
+        const e = el('projEndInput').value;
+        if (s && e && e >= s) loadProjectsForRange(s, e);
+    };
+    el('projStartInput')?.addEventListener('change', onRangeChange);
+    el('projEndInput')?.addEventListener('change', onRangeChange);
+
     el('projAddMappedBtn')?.addEventListener('click', () => {
         const val = el('projHackatimeSelect').value;
         if (!val) return;
@@ -711,7 +727,6 @@ function initCalendar() {
         input.value = list.join(', ');
     });
 
-    // color swatches
     const picker = el('projColorPicker');
     if (picker) {
         picker.innerHTML = '';
@@ -753,17 +768,18 @@ function openProjectModal(projId) {
     el('projModalTitle').textContent = p ? 'Edit Project' : 'Add Project';
     el('projNameInput').value = p ? p.name : '';
     el('projMappedInput').value = p ? p.mapped.join(', ') : '';
-    el('projStartInput').value = p ? p.start : todayStr();
+    const startVal = p ? p.start : todayStr();
     const defEnd = new Date();
     defEnd.setDate(defEnd.getDate() + 14);
-    el('projEndInput').value = p ? p.end : toDateStr(defEnd);
+    const endVal = p ? p.end : toDateStr(defEnd);
+    el('projStartInput').value = startVal;
+    el('projEndInput').value = endVal;
     el('projGoalInput').value = p ? p.goalHours : '';
-    el('projManualWorkedInput').value = p && p.manualWorked ? p.manualWorked : '';
     selectedColor = p ? p.color : projColors[calProjects.length % projColors.length];
     updateColorPickerUI();
     el('deleteProjBtn').classList.toggle('hidden', !p);
-    populateHackatimeSelect();
     el('projectModal').classList.remove('hidden');
+    loadProjectsForRange(startVal, endVal);
 }
 
 function saveProjectFromModal() {
@@ -771,7 +787,6 @@ function saveProjectFromModal() {
     const start = el('projStartInput').value;
     const end = el('projEndInput').value;
     const goalHours = parseFloat(el('projGoalInput').value) || 0;
-    const manualWorked = parseFloat(el('projManualWorkedInput').value) || 0;
     if (!name || !start || !end || end < start) return;
 
     const mappedRaw = el('projMappedInput').value.split(',').map(s => s.trim()).filter(Boolean);
@@ -780,7 +795,7 @@ function saveProjectFromModal() {
     if (editingProjId) {
         const idx = calProjects.findIndex(x => x.id === editingProjId);
         if (idx !== -1) {
-            calProjects[idx] = { ...calProjects[idx], name, mapped, start, end, goalHours, manualWorked, color: selectedColor };
+            calProjects[idx] = { ...calProjects[idx], name, mapped, start, end, goalHours, color: selectedColor };
         }
     } else {
         calProjects.push({
@@ -790,9 +805,7 @@ function saveProjectFromModal() {
             start,
             end,
             goalHours,
-            manualWorked,
             excludedDates: [],
-            doneDates: [],
             color: selectedColor
         });
     }
@@ -802,34 +815,46 @@ function saveProjectFromModal() {
     renderCalendar();
 }
 
-function populateHackatimeSelect() {
+async function loadProjectsForRange(startDate, endDate) {
     const sel = el('projHackatimeSelect');
     if (!sel) return;
-    const names = Object.keys(calHackatimeHours).sort((a, b) => a.localeCompare(b));
-    sel.innerHTML = names.length
-        ? '<option value="">pick from hackatime...</option>'
-        : '<option value="">no projects synced yet</option>';
-    names.forEach(n => {
-        const opt = document.createElement('option');
-        opt.value = n;
-        opt.textContent = `${n} (${fmtHrs(calHackatimeHours[n] / 3600)})`;
-        sel.appendChild(opt);
-    });
-}
+    sel.innerHTML = '<option value="">loading projects in range...</option>';
 
-function populateHackatimeSelect() {
-    const sel = el('projHackatimeSelect');
-    if (!sel) return;
-    const names = Object.keys(calHackatimeHours).sort((a, b) => a.localeCompare(b));
-    sel.innerHTML = names.length
-        ? '<option value="">pick from hackatime...</option>'
-        : '<option value="">no projects synced yet</option>';
-    names.forEach(n => {
-        const opt = document.createElement('option');
-        opt.value = n;
-        opt.textContent = `${n} (${fmtHrs(calHackatimeHours[n] / 3600)})`;
-        sel.appendChild(opt);
-    });
+    const token = cfg.oauthToken || cfg.authToken;
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const uidOrName = encodeURIComponent(cfg.uid || cfg.username);
+    const qs = `features=projects&start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`;
+
+    try {
+        const res = await fetch(`${hackatime}/api/v1/users/${uidOrName}/stats?${qs}`, { headers });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const list = (json?.data?.projects || json?.projects || [])
+            .filter(p => p.name && (p.total_seconds || p.seconds || 0) > 0)
+            .sort((a, b) => (b.total_seconds || b.seconds || 0) - (a.total_seconds || a.seconds || 0));
+
+        // cache hours for these projects too
+        list.forEach(p => {
+            const sec = p.total_seconds || p.seconds || 0;
+            calHackatimeHours[p.name] = sec;
+        });
+        saveCalState();
+
+        sel.innerHTML = list.length
+            ? '<option value="">pick from hackatime...</option>'
+            : '<option value="">no projects found in this date range</option>';
+
+        list.forEach(p => {
+            const sec = p.total_seconds || p.seconds || 0;
+            const opt = document.createElement('option');
+            opt.value = p.name;
+            opt.textContent = `${p.name} (${fmtHrs(sec / 3600)})`;
+            sel.appendChild(opt);
+        });
+    } catch (e) {
+        console.warn('range project fetch failed:', e);
+        sel.innerHTML = '<option value="">failed to load projects for range</option>';
+    }
 }
 
 async function syncHackatimeProjects() {
@@ -839,56 +864,47 @@ async function syncHackatimeProjects() {
 
     const btn = el('calSyncProjectsBtn');
     btn?.classList.add('opacity-50');
-
     const token = cfg.oauthToken || cfg.authToken;
     const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
     const uidOrName = encodeURIComponent(cfg.uid || cfg.username);
-    const uname = encodeURIComponent(cfg.username);
-
-    const urls = [
-        `${hackatime}/api/v1/users/${uidOrName}/stats?features=projects`,
-        `${hackatime}/api/v1/users/${uname}/stats?features=projects`,
-        `${hackatime}/api/hackatime/v1/users/current/statusbar/today`
-    ];
 
     try {
-        const map = { ...calHackatimeHours };
-        let foundAny = false;
-
-        for (const url of urls) {
-            try {
-                const res = await fetch(url, { headers });
-                if (!res.ok) continue;
-                const json = await res.json();
-                const list = json?.data?.projects || json?.projects || [];
-                if (Array.isArray(list) && list.length > 0) {
-                    list.forEach(p => {
-                        if (p.name) {
-                            const sec = p.total_seconds || p.seconds || 0;
-                            if (sec > 0 || !(p.name in map)) map[p.name] = sec;
-                        }
-                    });
-                    foundAny = true;
-                    break;
-                }
-            } catch (innerErr) {
-                console.warn('project sync attempt failed:', url, innerErr);
-            }
-        }
-
-        if (foundAny) {
+        const res = await fetch(`${hackatime}/api/v1/users/${uidOrName}/stats?features=projects`, { headers });
+        if (res.ok) {
+            const json = await res.json();
+            const list = json?.data?.projects || json?.projects || [];
+            const map = { ...calHackatimeHours };
+            list.forEach(p => {
+                if (p.name) map[p.name] = p.total_seconds || p.seconds || 0;
+            });
             calHackatimeHours = map;
             saveCalState();
-            populateHackatimeSelect();
-            if (el('calendarView').style.display === 'flex') renderCalendar();
-        } else {
-            console.warn('no projects returned from hackatime endpoints');
         }
     } catch (e) {
         console.error('failed syncing hackatime projects:', e);
     } finally {
         locks.projects = false;
         btn?.classList.remove('opacity-50');
+    }
+}
+
+async function syncTodayProjectHours() {
+    if (!cfg.authToken && !cfg.oauthToken) return;
+    const token = cfg.oauthToken || cfg.authToken;
+    try {
+        const res = await fetch(`${hackatime}/api/hackatime/v1/users/current/statusbar/today`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const list = json?.data?.projects || [];
+        const map = {};
+        list.forEach(p => {
+            if (p.name) map[p.name.toLowerCase()] = p.total_seconds || 0;
+        });
+        calTodayProjectSec = map;
+    } catch (e) {
+        console.warn('failed syncing today project hours:', e);
     }
 }
 
@@ -901,7 +917,16 @@ function getWorkedHours(proj) {
             if (k.toLowerCase() === ml) sec += calHackatimeHours[k];
         });
     });
-    return (sec / 3600) + (proj.manualWorked || 0);
+    return sec / 3600;
+}
+
+function getTodayDoneHours(proj) {
+    let sec = 0;
+    proj.mapped.forEach(m => {
+        const ml = m.toLowerCase();
+        if (calTodayProjectSec[ml]) sec += calTodayProjectSec[ml];
+    });
+    return sec / 3600;
 }
 
 function getActiveDays(proj, fromToday = false) {
@@ -940,6 +965,7 @@ function renderCalendar() {
         const rem = Math.max(0, p.goalHours - worked);
         const rate = getDailyRate(p);
         const daysLeft = getActiveDays(p, true);
+        const doneToday = getTodayDoneHours(p);
         globalRem += rem;
         daysLeft.forEach(dStr => activeDaySet.add(dStr));
 
@@ -954,7 +980,7 @@ function renderCalendar() {
                     <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${p.color}"></span>
                     ${p.name}
                 </span>
-                <span class="text-zinc-500 font-normal">${fmtHrs(rate)}/day</span>
+                <span class="text-zinc-500 font-normal">${fmtHrs(doneToday)} / ${fmtHrs(rate)} today</span>
             </div>
             <div class="flex justify-between text-[11px] text-zinc-500">
                 <span>${fmtHrs(worked)} / ${fmtHrs(p.goalHours)}</span>
@@ -968,6 +994,7 @@ function renderCalendar() {
     });
 
     const totalDailyRate = activeDaySet.size > 0 ? globalRem / activeDaySet.size : 0;
+    const totalDoneToday = actualTotalSeconds / 3600;
 
     // month header
     const y = calCursor.getFullYear();
@@ -1005,26 +1032,30 @@ function renderCalendar() {
         calProjects.forEach(p => {
             if (ds >= p.start && ds <= p.end) {
                 const excluded = p.excludedDates.includes(ds);
-                const done = p.doneDates.includes(ds);
                 const rate = excluded ? 0 : getDailyRate(p);
+                const done = isToday ? getTodayDoneHours(p) : 0;
                 dayTotal += rate;
-                items.push({ p, excluded, done, rate });
+                items.push({ p, excluded, rate, done });
             }
         });
 
         const top = document.createElement('div');
         top.className = 'flex items-center justify-between font-bold';
         const showTotal = calWeightMode === 'total' && !isPast && activeDaySet.has(ds) ? totalDailyRate : dayTotal;
-        top.innerHTML = `<span class="${isToday ? 'text-cyan-400' : 'text-zinc-400'}">${day}</span>${showTotal > 0 ? `<span class="text-[10px] text-zinc-300 dark:text-zinc-200">${fmtHrs(showTotal)}</span>` : ''}`;
+        const totalText = isToday && showTotal > 0
+            ? `${fmtHrs(totalDoneToday)}/${fmtHrs(showTotal)}`
+            : (showTotal > 0 ? fmtHrs(showTotal) : '');
+        top.innerHTML = `<span class="${isToday ? 'text-cyan-400' : 'text-zinc-400'}">${day}</span>${totalText ? `<span class="text-[10px] text-zinc-300 dark:text-zinc-200">${totalText}</span>` : ''}`;
         cell.appendChild(top);
 
         if (calWeightMode === 'project') {
-            items.forEach(({ p, excluded, done, rate }) => {
+            items.forEach(({ p, excluded, rate, done }) => {
                 const row = document.createElement('div');
-                row.className = `truncate px-1 py-0.5 rounded text-[10px] flex justify-between gap-1 ${excluded || done ? 'line-through opacity-50' : ''}`;
+                row.className = `truncate px-1 py-0.5 rounded text-[10px] flex justify-between gap-1 ${excluded ? 'line-through opacity-50' : ''}`;
                 row.style.backgroundColor = excluded ? 'transparent' : `${p.color}22`;
                 row.style.color = excluded ? '#71717a' : p.color;
-                row.innerHTML = `<span class="truncate">${done ? '✓ ' : ''}${p.name}</span><span>${excluded ? 'off' : fmtHrs(rate)}</span>`;
+                const label = excluded ? 'off' : (isToday ? `${fmtHrs(done)}/${fmtHrs(rate)}` : fmtHrs(rate));
+                row.innerHTML = `<span class="truncate">${p.name}</span><span>${label}</span>`;
                 cell.appendChild(row);
             });
         } else if (!isPast && activeDaySet.has(ds) && totalDailyRate > 0) {
@@ -1044,7 +1075,9 @@ function renderCalendar() {
 
             const pill = document.createElement('div');
             pill.className = 'px-1 py-0.5 rounded text-[10px] bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-center font-medium';
-            pill.textContent = `${activeItems.length} active`;
+            pill.textContent = isToday
+                ? `${fmtHrs(totalDoneToday)} / ${fmtHrs(totalDailyRate)}`
+                : `${activeItems.length} active`;
             cell.appendChild(pill);
         }
 
@@ -1063,30 +1096,17 @@ function openDayModal(ds) {
     } else {
         active.forEach(p => {
             const excluded = p.excludedDates.includes(ds);
-            const done = p.doneDates.includes(ds);
             const row = document.createElement('div');
             row.className = 'flex items-center justify-between gap-2 p-2 rounded border border-zinc-200 dark:border-zinc-800';
             row.innerHTML = `
                 <div class="flex items-center gap-2 text-xs font-bold min-w-0">
                     <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${p.color}"></span>
-                    <span class="truncate ${excluded || done ? 'line-through text-zinc-500' : ''}">${p.name}</span>
+                    <span class="truncate ${excluded ? 'line-through text-zinc-500' : ''}">${p.name}</span>
                 </div>
-                <div class="flex items-center gap-1 flex-shrink-0">
-                    <button data-act="done" type="button" class="px-2 py-1 rounded text-[11px] font-bold ${done ? 'bg-green-500/20 text-green-400' : 'bg-zinc-800 text-zinc-400'}">
-                        ${done ? '✓ Done' : 'Done'}
-                    </button>
-                    <button data-act="excl" type="button" class="px-2 py-1 rounded text-[11px] font-bold ${excluded ? 'bg-zinc-800 text-zinc-400' : 'bg-cyan-500/20 text-cyan-400'}">
-                        ${excluded ? 'Excluded' : 'Active'}
-                    </button>
-                </div>
+                <button data-act="excl" type="button" class="px-2 py-1 rounded text-[11px] font-bold flex-shrink-0 ${excluded ? 'bg-zinc-800 text-zinc-400' : 'bg-cyan-500/20 text-cyan-400'}">
+                    ${excluded ? 'Excluded' : 'Exclude'}
+                </button>
             `;
-            row.querySelector('[data-act="done"]').addEventListener('click', () => {
-                if (done) p.doneDates = p.doneDates.filter(dStr => dStr !== ds);
-                else p.doneDates.push(ds);
-                saveCalState();
-                renderCalendar();
-                openDayModal(ds);
-            });
             row.querySelector('[data-act="excl"]').addEventListener('click', () => {
                 if (excluded) p.excludedDates = p.excludedDates.filter(dStr => dStr !== ds);
                 else p.excludedDates.push(ds);
