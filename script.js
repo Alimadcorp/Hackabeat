@@ -1424,6 +1424,7 @@ let wpProjId = null;
 let wpMode = 'add';
 let wpProp = false;
 let wpPainting = false;
+let wpCursor = null;
 
 function initWeightPainter() {
     el('openWeightPainterBtn')?.addEventListener('click', () => {
@@ -1435,6 +1436,18 @@ function initWeightPainter() {
     el('closeWeightModalBtn')?.addEventListener('click', () => {
         el('weightModal').classList.add('hidden');
         renderCalendar();
+    });
+
+    el('wpPrevMonthBtn')?.addEventListener('click', () => {
+        if (!wpCursor) return;
+        wpCursor.setMonth(wpCursor.getMonth() - 1);
+        renderWeightPainter();
+    });
+
+    el('wpNextMonthBtn')?.addEventListener('click', () => {
+        if (!wpCursor) return;
+        wpCursor.setMonth(wpCursor.getMonth() + 1);
+        renderWeightPainter();
     });
 
     el('wpModeBtns')?.querySelectorAll('button').forEach(btn => {
@@ -1478,6 +1491,10 @@ function openWeightPainter(projId) {
     const p = calProjects.find(x => x.id === projId);
     if (!p) return;
     if (!p.weights) p.weights = {};
+    const start = new Date(p.start + 'T00:00:00');
+    const now = new Date();
+    const initDate = (now >= start && now <= new Date(p.end + 'T00:00:00')) ? now : start;
+    wpCursor = new Date(initDate.getFullYear(), initDate.getMonth(), 1);
     el('weightModalTitle').textContent = `Weight Painter — ${p.name}`;
     el('weightModal').classList.remove('hidden');
     renderWeightPainter();
@@ -1525,36 +1542,64 @@ function renderWeightPainter() {
     wrap.innerHTML = '';
 
     const rem = Math.max(0, p.goalHours - getWorkedHours(p));
-    el('weightModalSub').textContent = `Remaining: ${fmtHrs(rem)} · Drag pixels to paint weights (excluded days stay 0).`;
+    el('weightModalSub').textContent = `Remaining: ${fmtHrs(rem)} · Drag dots to paint weights (excluded days stay off).`;
 
     const start = new Date(p.start + 'T00:00:00');
     const end = new Date(p.end + 'T00:00:00');
-    const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
-    const endMonth = new Date(end.getFullYear(), end.getMonth(), 1);
+    const minMonth = new Date(start.getFullYear(), start.getMonth(), 1);
+    const maxMonth = new Date(end.getFullYear(), end.getMonth(), 1);
+
+    if (!wpCursor || wpCursor < minMonth) wpCursor = new Date(minMonth);
+    if (wpCursor > maxMonth) wpCursor = new Date(maxMonth);
+
+    // build up to 2 consecutive months starting at wpCursor
+    const months = [];
+    for (let i = 0; i < 2; i++) {
+        const mDate = new Date(wpCursor.getFullYear(), wpCursor.getMonth() + i, 1);
+        if (mDate <= maxMonth) months.push(mDate);
+    }
+
+    const prevBtn = el('wpPrevMonthBtn');
+    const nextBtn = el('wpNextMonthBtn');
+    if (prevBtn) prevBtn.disabled = wpCursor <= minMonth;
+    if (nextBtn) {
+        const nextFirst = new Date(wpCursor.getFullYear(), wpCursor.getMonth() + 1, 1);
+        nextBtn.disabled = nextFirst > maxMonth;
+    }
+
+    const fmtM = (dt) => dt.toLocaleDateString([], { month: 'short', year: 'numeric' });
+    const rangeLabel = el('wpRangeLabel');
+    if (rangeLabel) {
+        rangeLabel.textContent = months.length === 2
+            ? `${fmtM(months[0])} – ${fmtM(months[1])}`
+            : fmtM(months[0]);
+    }
 
     const activeDays = getActiveDays(p, false);
     const maxW = Math.max(1, ...activeDays.map(ds => getProjectWeight(p, ds)));
+    const hoverInfo = el('wpHoverInfo');
 
-    while (cursor <= endMonth) {
-        const y = cursor.getFullYear();
-        const m = cursor.getMonth();
+    months.forEach((mCursor) => {
+        const y = mCursor.getFullYear();
+        const m = mCursor.getMonth();
+
         const monthBox = document.createElement('div');
-        monthBox.className = 'space-y-1.5';
+        monthBox.className = 'p-3 rounded-lg border border-zinc-200 dark:border-zinc-900 bg-zinc-100/30 dark:bg-zinc-950 space-y-2';
 
         const title = document.createElement('div');
-        title.className = 'text-xs font-bold text-zinc-400';
-        title.textContent = cursor.toLocaleDateString([], { month: 'long', year: 'numeric' });
+        title.className = 'text-xs font-bold text-zinc-400 text-center';
+        title.textContent = mCursor.toLocaleDateString([], { month: 'long', year: 'numeric' });
         monthBox.appendChild(title);
 
         const grid = document.createElement('div');
-        grid.className = 'grid grid-cols-7 gap-1 select-none touch-none';
+        grid.className = 'grid grid-cols-7 gap-1.5 select-none touch-none place-items-center';
 
         const firstDay = new Date(y, m, 1).getDay();
         const daysInMonth = new Date(y, m + 1, 0).getDate();
 
         for (let i = 0; i < firstDay; i++) {
             const b = document.createElement('div');
-            b.className = 'aspect-square';
+            b.className = 'w-6 h-6';
             grid.appendChild(b);
         }
 
@@ -1564,39 +1609,42 @@ function renderWeightPainter() {
             const excluded = p.excludedDates.includes(ds);
             const w = inSpan ? getProjectWeight(p, ds) : 0;
             const hrs = inSpan ? getDailyRate(p, ds) : 0;
-            const alpha = inSpan && !excluded && maxW > 0 ? Math.max(0.08, Math.min(1, w / maxW)) : 0;
+            const alpha = inSpan && !excluded && maxW > 0 ? Math.max(0.12, Math.min(1, w / maxW)) : 0;
 
-            const cell = document.createElement('div');
-            cell.className = `aspect-square rounded border flex flex-col items-center justify-center text-[10px] font-mono leading-tight transition-colors ${
+            const dot = document.createElement('div');
+            dot.className = `w-6 h-6 rounded-md transition-transform ${
                 inSpan
-                    ? (excluded ? 'border-zinc-800 bg-zinc-900/30 text-zinc-600 line-through' : 'border-zinc-700/60 cursor-crosshair text-zinc-100')
-                    : 'border-transparent bg-zinc-900/20 text-zinc-700 pointer-events-none'
+                    ? (excluded
+                        ? 'bg-zinc-900/50 border border-dashed border-zinc-700/60'
+                        : 'border border-zinc-700/40 cursor-crosshair hover:scale-110')
+                    : 'bg-zinc-900/20 opacity-25 pointer-events-none'
             }`;
-            if (inSpan && !excluded) {
-                cell.style.backgroundColor = `${p.color}${Math.round(alpha * 220).toString(16).padStart(2, '0')}`;
-            }
-
-            cell.innerHTML = inSpan
-                ? `<span class="font-bold">${day}</span><span class="text-[9px] opacity-85">${excluded ? 'off' : w.toFixed(1)}</span>`
-                : `<span>${day}</span>`;
-            if (inSpan) cell.title = `${ds} · w=${w.toFixed(2)} · ${fmtHrs(hrs)}`;
 
             if (inSpan && !excluded) {
-                cell.addEventListener('pointerdown', (e) => {
-                    e.preventDefault();
-                    wpPainting = true;
-                    applyWeightBrush(p, ds);
-                });
-                cell.addEventListener('pointerenter', () => {
-                    if (wpPainting) applyWeightBrush(p, ds);
-                });
+                dot.style.backgroundColor = `${p.color}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`;
             }
 
-            grid.appendChild(cell);
+            if (inSpan) {
+                const info = `${ds} · w=${w.toFixed(2)} · ${excluded ? 'off' : fmtHrs(hrs)}`;
+                dot.title = info;
+                dot.addEventListener('pointerenter', () => {
+                    if (hoverInfo) hoverInfo.textContent = info;
+                    if (wpPainting && !excluded) applyWeightBrush(p, ds);
+                });
+                if (!excluded) {
+                    dot.addEventListener('pointerdown', (e) => {
+                        e.preventDefault();
+                        wpPainting = true;
+                        if (hoverInfo) hoverInfo.textContent = info;
+                        applyWeightBrush(p, ds);
+                    });
+                }
+            }
+
+            grid.appendChild(dot);
         }
 
         monthBox.appendChild(grid);
         wrap.appendChild(monthBox);
-        cursor.setMonth(cursor.getMonth() + 1);
-    }
+    });
 }

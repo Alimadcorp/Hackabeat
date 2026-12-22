@@ -363,12 +363,11 @@
                 <div id="projColorPicker" class="flex gap-2"></div>
             </div>
 
-            <button id="openWeightPainterBtn" type="button"
-                class="hidden px-3 py-2.5 rounded border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-200 dark:hover:bg-zinc-800">
-                Weights
-            </button>
-
             <div class="flex gap-2 pt-2">
+                <button id="openWeightPainterBtn" type="button"
+                    class="hidden px-3 py-2.5 rounded border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-200 dark:hover:bg-zinc-800">
+                    Weights
+                </button>
                 <button id="deleteProjBtn" type="button"
                     class="hidden px-4 py-2.5 rounded border border-red-500/40 text-red-500 text-xs font-bold hover:bg-red-500/10">Delete</button>
                 <button id="saveProjBtn" type="button"
@@ -435,8 +434,21 @@
                     Reset all to 1.0
                 </button>
             </div>
-
-            <div id="wpMonthsContainer" class="space-y-4"></div>
+            <div class="flex items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-1.5">
+                    <button id="wpPrevMonthBtn" type="button"
+                        class="p-1.5 rounded border border-zinc-300 dark:border-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-900 disabled:opacity-30 disabled:pointer-events-none">
+                        <i data-lucide="chevron-left" class="w-4 h-4"></i>
+                    </button>
+                    <span id="wpRangeLabel" class="font-bold text-zinc-300 min-w-[160px] text-center">Month – Month</span>
+                    <button id="wpNextMonthBtn" type="button"
+                        class="p-1.5 rounded border border-zinc-300 dark:border-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-900 disabled:opacity-30 disabled:pointer-events-none">
+                        <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                    </button>
+                </div>
+                <span id="wpHoverInfo" class="font-mono text-[11px] text-zinc-400 truncate">hover a dot</span>
+            </div>
+            <div id="wpMonthsContainer" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
         </div>
     </div>
 
