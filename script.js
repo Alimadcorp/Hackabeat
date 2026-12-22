@@ -1615,7 +1615,7 @@ function renderWeightPainter() {
             dot.className = `w-6 h-6 rounded-md transition-transform ${
                 inSpan
                     ? (excluded
-                        ? 'bg-zinc-900/50 border border-dashed border-zinc-700/60'
+                        ? 'bg-zinc-700/60 border border-dashed border-zinc-400/80'
                         : 'border border-zinc-700/40 cursor-crosshair hover:scale-110')
                     : 'bg-zinc-900/20 opacity-25 pointer-events-none'
             }`;
