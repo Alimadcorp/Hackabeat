@@ -1512,7 +1512,7 @@ function applyWeightBrush(proj, targetDs) {
         let next = cur;
         if (wpMode === 'add') next = cur + val * factor;
         else if (wpMode === 'sub') next = Math.max(0, cur - val * factor);
-        else if (wpMode === 'set') next = cur + (val - cur) * factor;
+        else if (wpMode === 'set') next = val; // sets exact value across radius
         proj.weights[ds] = Math.round(next * 100) / 100;
     };
 
@@ -1592,7 +1592,7 @@ function renderWeightPainter() {
         monthBox.appendChild(title);
 
         const grid = document.createElement('div');
-        grid.className = 'grid grid-cols-7 gap-1.5 select-none touch-none place-items-center';
+        grid.className = 'grid grid-cols-7 gap-1.5 w-fit mx-auto select-none touch-none';
 
         const firstDay = new Date(y, m, 1).getDay();
         const daysInMonth = new Date(y, m + 1, 0).getDate();
