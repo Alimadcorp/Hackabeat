@@ -1,7 +1,7 @@
 let cfg = { username: '', authToken: '', targetHours: 2.0 };
 let startTimestamp = null, actualTotalSeconds = 0, lastHeartbeatTime = null;
 
-const locks = { actual: false, streak: false, heartbeat: false, potential: false, lb: false, hourly: false };
+const locks = { actual: false, streak: false, heartbeat: false, potential: false, lb: false, hourly: false, projects: false };
 let lastHr = new Date().getHours();
 let lastDay = new Date().getDate();
 let alertEnabled = false;
@@ -26,11 +26,22 @@ const selectors = [
 const d = {};
 selectors.forEach(s => d[s] = el(s));
 
+// calendar state
+const projColors = ['#22d3ee', '#34d399', '#facc15', '#fb923c', '#f472b6', '#a78bfa', '#f87171'];
+let calProjects = []; // { id, name, mapped: [], start, end, goalHours, manualWorked, excludedDates: [], color }
+let calHackatimeHours = {}; // { [projectName]: seconds }
+let calWeightMode = 'project'; // 'project' | 'total'
+let calCursor = new Date();
+calCursor.setDate(1);
+let editingProjId = null;
+let selectedColor = projColors[0];
+
 document.addEventListener('DOMContentLoaded', () => {
     initTheme();
     handleOauth();
     loadCfg();
     initAlert();
+    initCalendar();
     lucide.createIcons();
     localStorage.setItem("dismissed", false);
     setInterval(updateClock, 50);
@@ -293,6 +304,7 @@ function loadCfg() {
         if (cfg.username.trim() !== "") {
             d.setupModal.classList.add('hidden');
             sync(['actual', 'streak', 'heartbeat', 'potential', 'lb']);
+            syncHackatimeProjects();
             syncLive();
             syncHackers();
             setTimeout(() => sync(['lb']), 2 * 60 * 1000);
@@ -331,6 +343,7 @@ function updateClock() {
         d.sessionStartDisplay.textContent = "--:--:--";
         fillHourly();
         sync(['actual', 'streak', 'heartbeat', 'potential', 'lb']);
+        syncHackatimeProjects();
     }
 
     lastHr = curHr;
@@ -444,7 +457,6 @@ async function sync(types) {
     };
 
     types.forEach(async (t) => {
-        // Skip re-fetching potential if startTimestamp is already established static
         if (t === 'potential' && startTimestamp !== null) return;
 
         const r = routes[t];
@@ -536,4 +548,413 @@ function fmtDur(s) {
     if (!window.matchMedia('(min-width: 768px)').matches) r = r.replace(/ \d+s/, "");
     if (!window.matchMedia('(min-width: 282px)').matches) r = r.replace(/ \d+m/, "");
     return r;
+}
+
+// ---------- calendar & project commitments ----------
+
+function toDateStr(dt) {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function todayStr() {
+    return toDateStr(new Date());
+}
+
+function fmtHrs(h) {
+    if (!h || h <= 0) return '0m';
+    if (h < 1) return `${Math.round(h * 60)}m`;
+    const whole = Math.floor(h);
+    const mins = Math.round((h - whole) * 60);
+    return mins > 0 ? `${whole}h ${mins}m` : `${whole}h`;
+}
+
+function loadCalState() {
+    try {
+        calProjects = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
+        calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}');
+        calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
+    } catch {
+        calProjects = [];
+        calHackatimeHours = {};
+        calWeightMode = 'project';
+    }
+}
+
+function saveCalState() {
+    localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
+    localStorage.setItem('h_cal_ht_hours', JSON.stringify(calHackatimeHours));
+    localStorage.setItem('h_cal_mode', calWeightMode);
+}
+
+function initCalendar() {
+    loadCalState();
+
+    const tabStats = el('tabStatsBtn');
+    const tabCal = el('tabCalendarBtn');
+    const statsView = el('statsView');
+    const calView = el('calendarView');
+    const statsFooter = el('statsFooter');
+
+    const switchTab = (tab) => {
+        const isCal = tab === 'calendar';
+        statsView.classList.toggle('hidden', isCal);
+        statsFooter.classList.toggle('hidden', isCal);
+        calView.classList.toggle('hidden', !isCal);
+        calView.classList.toggle('flex', isCal);
+
+        tabStats.className = isCal
+            ? 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors'
+            : 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-900 text-white dark:bg-white dark:text-black transition-colors';
+
+        tabCal.className = isCal
+            ? 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-900 text-white dark:bg-white dark:text-black transition-colors flex items-center gap-1'
+            : 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors flex items-center gap-1';
+
+        if (isCal) renderCalendar();
+    };
+
+    tabStats.addEventListener('click', () => switchTab('stats'));
+    tabCal.addEventListener('click', () => switchTab('calendar'));
+
+    el('calPrevMonth').addEventListener('click', () => {
+        calCursor.setMonth(calCursor.getMonth() - 1);
+        renderCalendar();
+    });
+    el('calNextMonth').addEventListener('click', () => {
+        calCursor.setMonth(calCursor.getMonth() + 1);
+        renderCalendar();
+    });
+    el('calSyncProjectsBtn').addEventListener('click', syncHackatimeProjects);
+
+    el('weightModeBtn').addEventListener('click', () => {
+        calWeightMode = calWeightMode === 'project' ? 'total' : 'project';
+        saveCalState();
+        renderCalendar();
+    });
+
+    el('addProjectBtn').addEventListener('click', () => openProjectModal(null));
+    el('closeProjModalBtn').addEventListener('click', () => el('projectModal').classList.add('hidden'));
+    el('closeDayModalBtn').addEventListener('click', () => el('dayModal').classList.add('hidden'));
+
+    el('projAddMappedBtn').addEventListener('click', () => {
+        const val = el('projHackatimeSelect').value;
+        if (!val) return;
+        const input = el('projMappedInput');
+        const list = input.value.split(',').map(s => s.trim()).filter(Boolean);
+        if (!list.includes(val)) list.push(val);
+        input.value = list.join(', ');
+    });
+
+    // color swatches
+    const picker = el('projColorPicker');
+    projColors.forEach(c => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'w-6 h-6 rounded-full border-2 border-transparent transition-transform';
+        btn.style.backgroundColor = c;
+        btn.dataset.color = c;
+        btn.addEventListener('click', () => {
+            selectedColor = c;
+            updateColorPickerUI();
+        });
+        picker.appendChild(btn);
+    });
+
+    el('saveProjBtn').addEventListener('click', saveProjectFromModal);
+    el('deleteProjBtn').addEventListener('click', () => {
+        if (!editingProjId) return;
+        calProjects = calProjects.filter(p => p.id !== editingProjId);
+        saveCalState();
+        el('projectModal').classList.add('hidden');
+        renderCalendar();
+    });
+}
+
+function updateColorPickerUI() {
+    el('projColorPicker').querySelectorAll('button').forEach(btn => {
+        const active = btn.dataset.color === selectedColor;
+        btn.style.borderColor = active ? '#fff' : 'transparent';
+        btn.style.transform = active ? 'scale(1.15)' : 'scale(1)';
+    });
+}
+
+function openProjectModal(projId) {
+    editingProjId = projId;
+    const p = projId ? calProjects.find(x => x.id === projId) : null;
+    el('projModalTitle').textContent = p ? 'Edit Project' : 'Add Project';
+    el('projNameInput').value = p ? p.name : '';
+    el('projMappedInput').value = p ? p.mapped.join(', ') : '';
+    el('projStartInput').value = p ? p.start : todayStr();
+    const defEnd = new Date();
+    defEnd.setDate(defEnd.getDate() + 14);
+    el('projEndInput').value = p ? p.end : toDateStr(defEnd);
+    el('projGoalInput').value = p ? p.goalHours : '';
+    el('projManualWorkedInput').value = p && p.manualWorked ? p.manualWorked : '';
+    selectedColor = p ? p.color : projColors[calProjects.length % projColors.length];
+    updateColorPickerUI();
+    el('deleteProjBtn').classList.toggle('hidden', !p);
+    populateHackatimeSelect();
+    el('projectModal').classList.remove('hidden');
+}
+
+function saveProjectFromModal() {
+    const name = el('projNameInput').value.trim();
+    const start = el('projStartInput').value;
+    const end = el('projEndInput').value;
+    const goalHours = parseFloat(el('projGoalInput').value) || 0;
+    const manualWorked = parseFloat(el('projManualWorkedInput').value) || 0;
+    if (!name || !start || !end || end < start) return;
+
+    const mappedRaw = el('projMappedInput').value.split(',').map(s => s.trim()).filter(Boolean);
+    const mapped = mappedRaw.length > 0 ? mappedRaw : [name];
+
+    if (editingProjId) {
+        const idx = calProjects.findIndex(x => x.id === editingProjId);
+        if (idx !== -1) {
+            calProjects[idx] = { ...calProjects[idx], name, mapped, start, end, goalHours, manualWorked, color: selectedColor };
+        }
+    } else {
+        calProjects.push({
+            id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+            name,
+            mapped,
+            start,
+            end,
+            goalHours,
+            manualWorked,
+            excludedDates: [],
+            color: selectedColor
+        });
+    }
+
+    saveCalState();
+    el('projectModal').classList.add('hidden');
+    renderCalendar();
+}
+
+function populateHackatimeSelect() {
+    const sel = el('projHackatimeSelect');
+    const names = Object.keys(calHackatimeHours).sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = '<option value="">pick from hackatime...</option>';
+    names.forEach(n => {
+        const opt = document.createElement('option');
+        opt.value = n;
+        opt.textContent = `${n} (${fmtHrs(calHackatimeHours[n] / 3600)})`;
+        sel.appendChild(opt);
+    });
+}
+
+async function syncHackatimeProjects() {
+    if (!cfg.username || locks.projects) return;
+    locks.projects = true;
+    const btn = el('calSyncProjectsBtn');
+    btn?.classList.add('opacity-50');
+    try {
+        const headers = cfg.oauthToken || cfg.authToken ? { 'Authorization': `Bearer ${cfg.oauthToken || cfg.authToken}` } : {};
+        const res = await fetch(`${hackatime}/api/v1/users/${encodeURIComponent(cfg.username)}/stats?features=projects`, { headers });
+        if (res.ok) {
+            const json = await res.json();
+            const list = json?.data?.projects || [];
+            const map = {};
+            list.forEach(p => {
+                if (p.name) map[p.name] = p.total_seconds || 0;
+            });
+            calHackatimeHours = map;
+            saveCalState();
+            populateHackatimeSelect();
+            if (!el('calendarView').classList.contains('hidden')) renderCalendar();
+        }
+    } catch (e) {
+        console.error('failed syncing hackatime projects:', e);
+    } finally {
+        locks.projects = false;
+        btn?.classList.remove('opacity-50');
+    }
+}
+
+function getWorkedHours(proj) {
+    let sec = 0;
+    const keys = Object.keys(calHackatimeHours);
+    proj.mapped.forEach(m => {
+        const ml = m.toLowerCase();
+        keys.forEach(k => {
+            if (k.toLowerCase() === ml) sec += calHackatimeHours[k];
+        });
+    });
+    return (sec / 3600) + (proj.manualWorked || 0);
+}
+
+function getActiveDays(proj, fromToday = false) {
+    const t = todayStr();
+    const startStr = fromToday && proj.start < t ? t : proj.start;
+    if (startStr > proj.end) return [];
+    const days = [];
+    const cur = new Date(startStr + 'T00:00:00');
+    const end = new Date(proj.end + 'T00:00:00');
+    while (cur <= end) {
+        const ds = toDateStr(cur);
+        if (!proj.excludedDates.includes(ds)) days.push(ds);
+        cur.setDate(cur.getDate() + 1);
+    }
+    return days;
+}
+
+function getDailyRate(proj) {
+    const worked = getWorkedHours(proj);
+    const rem = Math.max(0, proj.goalHours - worked);
+    const days = getActiveDays(proj, true);
+    if (days.length === 0) return 0;
+    return rem / days.length;
+}
+
+function renderCalendar() {
+    el('weightModeBtn').textContent = calWeightMode === 'project' ? 'Mode: Per-Project' : 'Mode: Total Time';
+
+    const listEl = el('calProjectList');
+    listEl.innerHTML = '';
+    let globalRem = 0;
+    const activeDaySet = new Set();
+
+    calProjects.forEach(p => {
+        const worked = getWorkedHours(p);
+        const rem = Math.max(0, p.goalHours - worked);
+        const rate = getDailyRate(p);
+        const daysLeft = getActiveDays(p, true);
+        globalRem += rem;
+        daysLeft.forEach(dStr => activeDaySet.add(dStr));
+
+        const card = document.createElement('div');
+        card.className = 'p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex flex-col gap-1 cursor-pointer hover:border-zinc-400 dark:hover:border-zinc-600 transition-colors';
+        card.addEventListener('click', () => openProjectModal(p.id));
+
+        const pct = p.goalHours > 0 ? Math.min(100, (worked / p.goalHours) * 100) : 0;
+        card.innerHTML = `
+            <div class="flex items-center justify-between text-xs font-bold">
+                <span class="flex items-center gap-1.5 truncate">
+                    <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${p.color}"></span>
+                    ${p.name}
+                </span>
+                <span class="text-zinc-500 font-normal">${fmtHrs(rate)}/day</span>
+            </div>
+            <div class="flex justify-between text-[11px] text-zinc-500">
+                <span>${fmtHrs(worked)} / ${fmtHrs(p.goalHours)}</span>
+                <span>${daysLeft.length}d left</span>
+            </div>
+            <div class="h-1 w-full bg-zinc-200 dark:bg-zinc-900 rounded-full overflow-hidden">
+                <div class="h-full" style="width:${pct}%; background:${p.color}"></div>
+            </div>
+        `;
+        listEl.appendChild(card);
+    });
+
+    const totalDailyRate = activeDaySet.size > 0 ? globalRem / activeDaySet.size : 0;
+
+    // month header
+    const y = calCursor.getFullYear();
+    const m = calCursor.getMonth();
+    el('calMonthLabel').textContent = calCursor.toLocaleDateString([], { month: 'long', year: 'numeric' });
+
+    const grid = el('calGrid');
+    grid.innerHTML = '';
+
+    const firstDay = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const tStr = todayStr();
+
+    for (let i = 0; i < firstDay; i++) {
+        const blank = document.createElement('div');
+        blank.className = 'min-h-[82px] rounded bg-zinc-100/40 dark:bg-zinc-950/40 border border-transparent';
+        grid.appendChild(blank);
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+        const ds = toDateStr(new Date(y, m, day));
+        const isToday = ds === tStr;
+        const isPast = ds < tStr;
+
+        const cell = document.createElement('div');
+        cell.className = `min-h-[82px] p-1.5 rounded border text-[11px] flex flex-col gap-1 cursor-pointer transition-colors ${
+            isToday
+                ? 'border-cyan-500 bg-cyan-500/5'
+                : 'border-zinc-200 dark:border-zinc-900 bg-zinc-50 dark:bg-zinc-950 hover:border-zinc-400 dark:hover:border-zinc-700'
+        } ${isPast ? 'opacity-50' : ''}`;
+        cell.addEventListener('click', () => openDayModal(ds));
+
+        let dayTotal = 0;
+        const items = [];
+        calProjects.forEach(p => {
+            if (ds >= p.start && ds <= p.end) {
+                const excluded = p.excludedDates.includes(ds);
+                const rate = excluded ? 0 : getDailyRate(p);
+                dayTotal += rate;
+                items.push({ p, excluded, rate });
+            }
+        });
+
+        const top = document.createElement('div');
+        top.className = 'flex items-center justify-between font-bold';
+        const showTotal = calWeightMode === 'total' && !isPast && activeDaySet.has(ds) ? totalDailyRate : dayTotal;
+        top.innerHTML = `<span class="${isToday ? 'text-cyan-400' : 'text-zinc-400'}">${day}</span>${showTotal > 0 ? `<span class="text-[10px] text-zinc-300 dark:text-zinc-200">${fmtHrs(showTotal)}</span>` : ''}`;
+        cell.appendChild(top);
+
+        if (calWeightMode === 'project') {
+            items.forEach(({ p, excluded, rate }) => {
+                const row = document.createElement('div');
+                row.className = `truncate px-1 py-0.5 rounded text-[10px] flex justify-between gap-1 ${excluded ? 'line-through opacity-40' : ''}`;
+                row.style.backgroundColor = excluded ? 'transparent' : `${p.color}22`;
+                row.style.color = excluded ? '#71717a' : p.color;
+                row.innerHTML = `<span class="truncate">${p.name}</span><span>${excluded ? 'off' : fmtHrs(rate)}</span>`;
+                cell.appendChild(row);
+            });
+        } else if (!isPast && activeDaySet.has(ds) && totalDailyRate > 0) {
+            const pill = document.createElement('div');
+            pill.className = 'px-1 py-0.5 rounded text-[10px] bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-center font-medium';
+            pill.textContent = `${items.filter(x => !x.excluded).length} active`;
+            cell.appendChild(pill);
+        }
+
+        grid.appendChild(cell);
+    }
+}
+
+function openDayModal(ds) {
+    el('dayModalTitle').textContent = ds;
+    const body = el('dayModalBody');
+    body.innerHTML = '';
+
+    const active = calProjects.filter(p => ds >= p.start && ds <= p.end);
+    if (active.length === 0) {
+        body.innerHTML = '<p class="text-xs text-zinc-500">No projects scheduled on this day.</p>';
+    } else {
+        active.forEach(p => {
+            const excluded = p.excludedDates.includes(ds);
+            const row = document.createElement('div');
+            row.className = 'flex items-center justify-between p-2 rounded border border-zinc-200 dark:border-zinc-800';
+            row.innerHTML = `
+                <div class="flex items-center gap-2 text-xs font-bold">
+                    <span class="w-2.5 h-2.5 rounded-full" style="background:${p.color}"></span>
+                    <span class="${excluded ? 'line-through text-zinc-500' : ''}">${p.name}</span>
+                </div>
+                <button class="px-2.5 py-1 rounded text-[11px] font-bold ${excluded ? 'bg-zinc-800 text-zinc-400' : 'bg-cyan-500/20 text-cyan-400'}">
+                    ${excluded ? 'Excluded' : 'Active'}
+                </button>
+            `;
+            row.querySelector('button').addEventListener('click', () => {
+                if (excluded) {
+                    p.excludedDates = p.excludedDates.filter(dStr => dStr !== ds);
+                } else {
+                    p.excludedDates.push(ds);
+                }
+                saveCalState();
+                renderCalendar();
+                openDayModal(ds);
+            });
+            body.appendChild(row);
+        });
+    }
+
+    el('dayModal').classList.remove('hidden');
 }
