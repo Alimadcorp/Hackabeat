@@ -662,6 +662,82 @@ async function ensureKvKey() {
 
 let kvSocket = null;
 let kvReconnectTimer = null;
+let calUpdatedAt = 0;
+
+function applyRemoteCalendar(data) {
+    if (!data || !Array.isArray(data.projects)) return false;
+
+    const remoteTs = Number(data.ts) || 0;
+    const remoteEmpty = data.projects.length === 0;
+    const localEmpty = calProjects.length === 0;
+
+    if (remoteEmpty && !localEmpty) {
+        pushCalToKV();
+        return false;
+    }
+
+    if (remoteTs < calUpdatedAt) {
+        pushCalToKV();
+        return false;
+    }
+
+    if (remoteTs > calUpdatedAt || (localEmpty && !remoteEmpty)) {
+        calProjects = data.projects.map(p => ({
+            ...p,
+            mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
+            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+            weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
+            countFrom: p.countFrom || ''
+        }));
+        if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
+        calUpdatedAt = remoteTs || Date.now();
+
+        localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
+        localStorage.setItem('h_cal_mode', calWeightMode);
+        localStorage.setItem('h_cal_ts', String(calUpdatedAt));
+
+        if (el('calendarView')?.style.display === 'flex') renderCalendar();
+        if (!el('weightModal')?.classList.contains('hidden')) renderWeightPainter();
+        setKvStatus('synced');
+        return true;
+    }
+
+    setKvStatus('synced');
+    return false;
+}
+
+function loadCalState() {
+    try {
+        const rawProj = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
+        calProjects = Array.isArray(rawProj) ? rawProj.map(p => ({
+            ...p,
+            mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
+            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+            weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
+            countFrom: p.countFrom || ''
+        })) : [];
+        calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}') || {};
+        calHackatimeRangeHours = JSON.parse(localStorage.getItem('h_cal_ht_range') || '{}') || {};
+        calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
+        calUpdatedAt = Number(localStorage.getItem('h_cal_ts')) || (calProjects.length ? Date.now() : 0);
+    } catch {
+        calProjects = [];
+        calHackatimeHours = {};
+        calHackatimeRangeHours = {};
+        calWeightMode = 'project';
+        calUpdatedAt = 0;
+    }
+}
+
+function saveCalState() {
+    calUpdatedAt = Date.now();
+    localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
+    localStorage.setItem('h_cal_ht_hours', JSON.stringify(calHackatimeHours));
+    localStorage.setItem('h_cal_ht_range', JSON.stringify(calHackatimeRangeHours));
+    localStorage.setItem('h_cal_mode', calWeightMode);
+    localStorage.setItem('h_cal_ts', String(calUpdatedAt));
+    pushCalToKV();
+}
 
 async function loadCalFromKV() {
     const path = getKvPath();
@@ -670,26 +746,19 @@ async function loadCalFromKV() {
     try {
         const res = await fetch(`${KV_URL}/get?key=${encodeURIComponent(KV_KEY)}&path=${encodeURIComponent(path)}`);
         if (res.status === 404) {
-            setKvStatus(calProjects.length ? 'local only' : 'new');
+            if (calProjects.length > 0) pushCalToKV();
+            else setKvStatus('new');
             return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
         const data = json?.data ?? json?.value ?? json;
-        if (data && Array.isArray(data.projects)) {
-            calProjects = data.projects.map(p => ({
-                ...p,
-                mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
-                excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
-                weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
-                countFrom: p.countFrom || ''
-            }));
-            if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
-            localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
-            localStorage.setItem('h_cal_mode', calWeightMode);
-            if (el('calendarView')?.style.display === 'flex') renderCalendar();
-            setKvStatus('synced');
+        if (!data || !Array.isArray(data.projects) || data.projects.length === 0) {
+            if (calProjects.length > 0) pushCalToKV();
+            else setKvStatus('synced');
+            return;
         }
+        applyRemoteCalendar(data);
     } catch (e) {
         console.warn('kv load failed:', e);
         setKvStatus('offline');
@@ -719,20 +788,8 @@ function connectKvSocket() {
     kvSocket.onmessage = (ev) => {
         try {
             const msg = JSON.parse(ev.data);
-            if (msg.type === 'update' && msg.data && Array.isArray(msg.data.projects)) {
-                calProjects = msg.data.projects.map(p => ({
-                    ...p,
-                    mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
-                    excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
-                    weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
-                    countFrom: p.countFrom || ''
-                }));
-                if (msg.data.mode === 'project' || msg.data.mode === 'total') calWeightMode = msg.data.mode;
-                localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
-                localStorage.setItem('h_cal_mode', calWeightMode);
-                if (el('calendarView')?.style.display === 'flex') renderCalendar();
-                if (!el('weightModal')?.classList.contains('hidden')) renderWeightPainter();
-                setKvStatus('synced');
+            if (msg.type === 'update') {
+                applyRemoteCalendar(msg.data);
             }
         } catch { }
     };
@@ -747,25 +804,23 @@ function connectKvSocket() {
 function pushCalToKV() {
     const path = getKvPath();
     if (!path) return;
-    if (calProjects.length === 0 && !confirm('Calendar is empty. Overwrite saved cloud calendar?')) {
-        setKvStatus('aborted');
-        return;
-    }
     clearTimeout(kvSaveTimer);
     setKvStatus('saving...');
     kvSaveTimer = setTimeout(async () => {
+        const ts = calUpdatedAt || Date.now();
         const body = {
             key: KV_KEY,
             path,
-            ts: Date.now(),
+            ts,
             value: {
+                ts,
                 mode: calWeightMode,
                 projects: calProjects
             }
         };
 
         if (kvSocket && kvSocket.readyState === WebSocket.OPEN) {
-            kvSocket.send(JSON.stringify({ type: 'set', ts: body.ts, body }));
+            kvSocket.send(JSON.stringify({ type: 'set', ts, body }));
             setKvStatus('synced');
             return;
         }
@@ -790,35 +845,6 @@ function pushCalToKV() {
             setKvStatus('offline');
         }
     }, 300);
-}
-
-function loadCalState() {
-    try {
-        const rawProj = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
-        calProjects = Array.isArray(rawProj) ? rawProj.map(p => ({
-            ...p,
-            mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
-            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
-            weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
-            countFrom: p.countFrom || ''
-        })) : [];
-        calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}') || {};
-        calHackatimeRangeHours = JSON.parse(localStorage.getItem('h_cal_ht_range') || '{}') || {};
-        calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
-    } catch {
-        calProjects = [];
-        calHackatimeHours = {};
-        calHackatimeRangeHours = {};
-        calWeightMode = 'project';
-    }
-}
-
-function saveCalState() {
-    localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
-    localStorage.setItem('h_cal_ht_hours', JSON.stringify(calHackatimeHours));
-    localStorage.setItem('h_cal_ht_range', JSON.stringify(calHackatimeRangeHours));
-    localStorage.setItem('h_cal_mode', calWeightMode);
-    pushCalToKV();
 }
 
 function exportCalConfig() {
