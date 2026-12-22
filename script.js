@@ -26,11 +26,10 @@ const selectors = [
 const d = {};
 selectors.forEach(s => d[s] = el(s));
 
-// calendar state
 const projColors = ['#22d3ee', '#34d399', '#facc15', '#fb923c', '#f472b6', '#a78bfa', '#f87171'];
-let calProjects = []; // { id, name, mapped: [], start, end, goalHours, manualWorked, excludedDates: [], color }
-let calHackatimeHours = {}; // { [projectName]: seconds }
-let calWeightMode = 'project'; // 'project' | 'total'
+let calProjects = []; 
+let calHackatimeHours = {}; 
+let calWeightMode = 'project'; 
 let calCursor = new Date();
 calCursor.setDate(1);
 let editingProjId = null;
@@ -524,10 +523,73 @@ function calc() {
         d.potentialTimeDisplay.textContent = fmtDur(0);
     }
 
-    const target = cfg.targetHours * 3600;
-    const pct = target > 0 ? Math.min(99999999, (actualTotalSeconds / target) * 100) : 0;
-    d.progressBar.style.width = `${Math.min(100, pct)}%`;
-    d.progressText.textContent = `${pct.toFixed(1)}% (${fmtDur(actualTotalSeconds)} / ${cfg.targetHours}h Target)`;
+    const todayActive = calProjects.filter(p => {
+        const t = todayStr();
+        return t >= p.start && t <= p.end && !p.excludedDates.includes(t) && getDailyRate(p) > 0;
+    });
+
+    const singleWrap = el('singleProgressWrap');
+    const multiWrap = el('multiProgressWrap');
+    const progLabel = el('progressLabel');
+
+    if (todayActive.length > 0 && calWeightMode === 'project') {
+        if (singleWrap) singleWrap.classList.add('hidden');
+        if (multiWrap) multiWrap.classList.remove('hidden');
+
+        const totalTargetHrs = todayActive.reduce((acc, p) => acc + getDailyRate(p), 0);
+        const totalDoneHrs = todayActive.reduce((acc, p) => acc + getTodayDoneHours(p), 0);
+        const overallPct = totalTargetHrs > 0 ? (totalDoneHrs / totalTargetHrs) * 100 : 0;
+
+        if (progLabel) progLabel.textContent = `Calendar (${todayActive.length} active)`;
+        d.progressText.textContent = `${overallPct.toFixed(1)}% (${fmtHrs(totalDoneHrs)} / ${fmtHrs(totalTargetHrs)} Target)`;
+
+        if (multiWrap) {
+            multiWrap.innerHTML = '';
+            todayActive.forEach(p => {
+                const rate = getDailyRate(p);
+                const done = getTodayDoneHours(p);
+                const pct = rate > 0 ? Math.min(100, (done / rate) * 100) : 0;
+
+                const row = document.createElement('div');
+                row.className = 'space-y-0.5';
+                row.innerHTML = `
+                    <div class="flex justify-between text-[11px] font-medium">
+                        <span class="flex items-center gap-1.5 text-zinc-300 truncate">
+                            <span class="w-2 h-2 rounded-full flex-shrink-0" style="background:${p.color}"></span>
+                            ${p.name}
+                        </span>
+                        <span class="text-zinc-400">${fmtHrs(done)} / ${fmtHrs(rate)} (${pct.toFixed(0)}%)</span>
+                    </div>
+                    <div class="h-1.5 w-full bg-zinc-200 dark:bg-zinc-950 overflow-hidden rounded-full border border-zinc-300/20 dark:border-zinc-900/55">
+                        <div class="h-full transition-all duration-300" style="width:${pct}%; background:${p.color}"></div>
+                    </div>
+                `;
+                multiWrap.appendChild(row);
+            });
+        }
+    } else {
+        if (singleWrap) singleWrap.classList.remove('hidden');
+        if (multiWrap) multiWrap.classList.add('hidden');
+
+        let target = cfg.targetHours * 3600;
+        let label = '';
+
+        if (todayActive.length > 0 && calWeightMode === 'total') {
+            const totalRem = calProjects.reduce((acc, p) => acc + Math.max(0, p.goalHours - getWorkedHours(p)), 0);
+            const activeDaySet = new Set();
+            calProjects.forEach(p => getActiveDays(p, true).forEach(ds => activeDaySet.add(ds)));
+            const totalDailyHrs = activeDaySet.size > 0 ? totalRem / activeDaySet.size : 0;
+            if (totalDailyHrs > 0) {
+                target = totalDailyHrs * 3600;
+                label = 'Calendar Total';
+            }
+        }
+
+        if (progLabel) progLabel.textContent = label;
+        const pct = target > 0 ? Math.min(99999999, (actualTotalSeconds / target) * 100) : 0;
+        d.progressBar.style.width = `${Math.min(100, pct)}%`;
+        d.progressText.textContent = `${pct.toFixed(1)}% (${fmtDur(actualTotalSeconds)} / ${(target / 3600).toFixed(2).replace(/\.00$/, '')}h Target)`;
+    }
 }
 
 function fmtAgo(s) {
@@ -550,8 +612,6 @@ function fmtDur(s) {
     return r;
 }
 
-// ---------- calendar & project commitments ----------
-
 function toDateStr(dt) {
     const y = dt.getFullYear();
     const m = String(dt.getMonth() + 1).padStart(2, '0');
@@ -571,7 +631,8 @@ function fmtHrs(h) {
     return mins > 0 ? `${whole}h ${mins}m` : `${whole}h`;
 }
 
-let calTodayProjectSec = {}; // { [projectNameLower]: seconds }
+let calTodayProjectSec = {};
+let calHackatimeRangeHours = {};
 
 function loadCalState() {
     try {
@@ -579,13 +640,16 @@ function loadCalState() {
         calProjects = Array.isArray(rawProj) ? rawProj.map(p => ({
             ...p,
             mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
-            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : []
+            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+            countFrom: p.countFrom || ''
         })) : [];
         calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}') || {};
+        calHackatimeRangeHours = JSON.parse(localStorage.getItem('h_cal_ht_range') || '{}') || {};
         calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
     } catch {
         calProjects = [];
         calHackatimeHours = {};
+        calHackatimeRangeHours = {};
         calWeightMode = 'project';
     }
 }
@@ -593,6 +657,7 @@ function loadCalState() {
 function saveCalState() {
     localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
     localStorage.setItem('h_cal_ht_hours', JSON.stringify(calHackatimeHours));
+    localStorage.setItem('h_cal_ht_range', JSON.stringify(calHackatimeRangeHours));
     localStorage.setItem('h_cal_mode', calWeightMode);
 }
 
@@ -709,14 +774,14 @@ function initCalendar() {
     el('closeProjModalBtn')?.addEventListener('click', () => el('projectModal').classList.add('hidden'));
     el('closeDayModalBtn')?.addEventListener('click', () => el('dayModal').classList.add('hidden'));
 
-    // reload hackatime projects scoped to the selected date range
     const onRangeChange = () => {
-        const s = el('projStartInput').value;
+        const s = el('projCountFromInput').value || el('projStartInput').value;
         const e = el('projEndInput').value;
         if (s && e && e >= s) loadProjectsForRange(s, e);
     };
     el('projStartInput')?.addEventListener('change', onRangeChange);
     el('projEndInput')?.addEventListener('change', onRangeChange);
+    el('projCountFromInput')?.addEventListener('change', onRangeChange);
 
     el('projAddMappedBtn')?.addEventListener('click', () => {
         const val = el('projHackatimeSelect').value;
@@ -780,12 +845,33 @@ function openProjectModal(projId) {
     el('deleteProjBtn').classList.toggle('hidden', !p);
     el('projectModal').classList.remove('hidden');
     loadProjectsForRange(startVal, endVal);
+}function openProjectModal(projId) {
+    editingProjId = projId;
+    const p = projId ? calProjects.find(x => x.id === projId) : null;
+    el('projModalTitle').textContent = p ? 'Edit Project' : 'Add Project';
+    el('projNameInput').value = p ? p.name : '';
+    el('projMappedInput').value = p ? p.mapped.join(', ') : '';
+    const startVal = p ? p.start : todayStr();
+    const defEnd = new Date();
+    defEnd.setDate(defEnd.getDate() + 14);
+    const endVal = p ? p.end : toDateStr(defEnd);
+    const countFromVal = p ? (p.countFrom || '') : '';
+    el('projStartInput').value = startVal;
+    el('projEndInput').value = endVal;
+    el('projCountFromInput').value = countFromVal;
+    el('projGoalInput').value = p ? p.goalHours : '';
+    selectedColor = p ? p.color : projColors[calProjects.length % projColors.length];
+    updateColorPickerUI();
+    el('deleteProjBtn').classList.toggle('hidden', !p);
+    el('projectModal').classList.remove('hidden');
+    loadProjectsForRange(countFromVal || startVal, endVal);
 }
 
 function saveProjectFromModal() {
     const name = el('projNameInput').value.trim();
     const start = el('projStartInput').value;
     const end = el('projEndInput').value;
+    const countFrom = el('projCountFromInput').value || '';
     const goalHours = parseFloat(el('projGoalInput').value) || 0;
     if (!name || !start || !end || end < start) return;
 
@@ -795,7 +881,7 @@ function saveProjectFromModal() {
     if (editingProjId) {
         const idx = calProjects.findIndex(x => x.id === editingProjId);
         if (idx !== -1) {
-            calProjects[idx] = { ...calProjects[idx], name, mapped, start, end, goalHours, color: selectedColor };
+            calProjects[idx] = { ...calProjects[idx], name, mapped, start, end, countFrom, goalHours, color: selectedColor };
         }
     } else {
         calProjects.push({
@@ -804,6 +890,7 @@ function saveProjectFromModal() {
             mapped,
             start,
             end,
+            countFrom,
             goalHours,
             excludedDates: [],
             color: selectedColor
@@ -811,6 +898,7 @@ function saveProjectFromModal() {
     }
 
     saveCalState();
+    syncHackatimeProjects().then(renderCalendar);
     el('projectModal').classList.add('hidden');
     renderCalendar();
 }
@@ -833,11 +921,14 @@ async function loadProjectsForRange(startDate, endDate) {
             .filter(p => p.name && (p.total_seconds || p.seconds || 0) > 0)
             .sort((a, b) => (b.total_seconds || b.seconds || 0) - (a.total_seconds || a.seconds || 0));
 
-        // cache hours for these projects too
+        const rangeKey = `${startDate}_${endDate}`;
+        const rangeMap = {};
         list.forEach(p => {
             const sec = p.total_seconds || p.seconds || 0;
             calHackatimeHours[p.name] = sec;
+            rangeMap[p.name.toLowerCase()] = sec;
         });
+        calHackatimeRangeHours[rangeKey] = rangeMap;
         saveCalState();
 
         sel.innerHTML = list.length
@@ -878,14 +969,53 @@ async function syncHackatimeProjects() {
                 if (p.name) map[p.name] = p.total_seconds || p.seconds || 0;
             });
             calHackatimeHours = map;
-            saveCalState();
         }
+
+        const ranges = new Set(calProjects.map(p => `${p.countFrom || p.start}_${p.end}`));
+        await Promise.all([...ranges].map(async (rk) => {
+            const [s, e] = rk.split('_');
+            if (!s || !e || e < s) return;
+            const qs = `features=projects&start_date=${encodeURIComponent(s)}&end_date=${encodeURIComponent(e)}`;
+            const r = await fetch(`${hackatime}/api/v1/users/${uidOrName}/stats?${qs}`, { headers });
+            if (!r.ok) return;
+            const j = await r.json();
+            const list = j?.data?.projects || j?.projects || [];
+            const rMap = {};
+            list.forEach(p => {
+                if (p.name) rMap[p.name.toLowerCase()] = p.total_seconds || p.seconds || 0;
+            });
+            calHackatimeRangeHours[rk] = rMap;
+        }));
+
+        saveCalState();
     } catch (e) {
         console.error('failed syncing hackatime projects:', e);
     } finally {
         locks.projects = false;
         btn?.classList.remove('opacity-50');
     }
+}
+
+function getWorkedHours(proj) {
+    const rk = `${proj.countFrom || proj.start}_${proj.end}`;
+    const rangeMap = calHackatimeRangeHours[rk];
+    let sec = 0;
+
+    if (rangeMap) {
+        proj.mapped.forEach(m => {
+            const ml = m.toLowerCase();
+            if (rangeMap[ml]) sec += rangeMap[ml];
+        });
+    } else {
+        const keys = Object.keys(calHackatimeHours);
+        proj.mapped.forEach(m => {
+            const ml = m.toLowerCase();
+            keys.forEach(k => {
+                if (k.toLowerCase() === ml) sec += calHackatimeHours[k];
+            });
+        });
+    }
+    return sec / 3600;
 }
 
 async function syncTodayProjectHours() {
@@ -906,18 +1036,6 @@ async function syncTodayProjectHours() {
     } catch (e) {
         console.warn('failed syncing today project hours:', e);
     }
-}
-
-function getWorkedHours(proj) {
-    let sec = 0;
-    const keys = Object.keys(calHackatimeHours);
-    proj.mapped.forEach(m => {
-        const ml = m.toLowerCase();
-        keys.forEach(k => {
-            if (k.toLowerCase() === ml) sec += calHackatimeHours[k];
-        });
-    });
-    return sec / 3600;
 }
 
 function getTodayDoneHours(proj) {
@@ -996,7 +1114,6 @@ function renderCalendar() {
     const totalDailyRate = activeDaySet.size > 0 ? globalRem / activeDaySet.size : 0;
     const totalDoneToday = actualTotalSeconds / 3600;
 
-    // month header
     const y = calCursor.getFullYear();
     const m = calCursor.getMonth();
     el('calMonthLabel').textContent = calCursor.toLocaleDateString([], { month: 'long', year: 'numeric' });

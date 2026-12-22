@@ -295,18 +295,19 @@
     </section>
 
     <footer id="statsFooter" class="w-full pt-4 mt-auto space-y-2 pb-2 flex-shrink-0 max-w-5xl mx-auto"
-        title="today's progress based on your set daily goal">
+        title="today's progress based on your calendar or hackatime daily goal">
         <div
-            class="flex justify-between items-center text-xs hidden xs:block font-medium text-zinc-400 dark:text-zinc-500">
-            <span class="progress"></span>
+            class="flex justify-between items-center text-xs hidden xs:flex font-medium text-zinc-400 dark:text-zinc-500">
+            <span id="progressLabel" class="progress"></span>
             <span id="progressText"
                 class="bg-zinc-100 dark:bg-zinc-900 px-1.5 py-0.5 rounded text-zinc-800 dark:text-zinc-200">0.0%</span>
         </div>
-        <div
+        <div id="singleProgressWrap"
             class="h-2.5 w-full bg-zinc-200 dark:bg-zinc-950 overflow-hidden rounded-full border border-zinc-300/30 dark:border-zinc-900/55">
             <div id="progressBar" class="h-full bg-zinc-900 dark:bg-zinc-100 w-0 transition-all duration-300 shadow-sm">
             </div>
         </div>
+        <div id="multiProgressWrap" class="hidden space-y-1.5"></div>
     </footer>
 
     <div id="projectModal"
@@ -337,6 +338,12 @@
                     <input id="projEndInput" type="date"
                         class="w-full bg-transparent border border-zinc-300 dark:border-zinc-800 p-2 text-sm rounded focus:outline-none focus:border-zinc-500">
                 </div>
+            </div>
+
+            <div class="space-y-1">
+                <label class="text-xs text-zinc-500 font-semibold">Count Hours Since <span class="font-normal text-zinc-500">(optional, defaults to Start Date)</span></label>
+                <input id="projCountFromInput" type="date"
+                    class="w-full bg-transparent border border-zinc-300 dark:border-zinc-800 p-2 text-sm rounded focus:outline-none focus:border-zinc-500">
             </div>
 
             <div class="space-y-1">
