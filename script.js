@@ -550,8 +550,6 @@ function fmtDur(s) {
     return r;
 }
 
-// ---------- calendar & project commitments ----------
-
 function toDateStr(dt) {
     const y = dt.getFullYear();
     const m = String(dt.getMonth() + 1).padStart(2, '0');
@@ -573,8 +571,14 @@ function fmtHrs(h) {
 
 function loadCalState() {
     try {
-        calProjects = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
-        calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}');
+        const rawProj = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
+        calProjects = Array.isArray(rawProj) ? rawProj.map(p => ({
+            ...p,
+            mapped: Array.isArray(p.mapped) ? p.mapped : [p.name],
+            excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+            doneDates: Array.isArray(p.doneDates) ? p.doneDates : []
+        })) : [];
+        calHackatimeHours = JSON.parse(localStorage.getItem('h_cal_ht_hours') || '{}') || {};
         calWeightMode = localStorage.getItem('h_cal_mode') || 'project';
     } catch {
         calProjects = [];
@@ -589,57 +593,116 @@ function saveCalState() {
     localStorage.setItem('h_cal_mode', calWeightMode);
 }
 
-function initCalendar() {
-    loadCalState();
+function exportCalConfig() {
+    const payload = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        mode: calWeightMode,
+        projects: calProjects
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hackabeat-calendar-${todayStr()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+}
 
-    const tabStats = el('tabStatsBtn');
-    const tabCal = el('tabCalendarBtn');
+function importCalConfig(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+        try {
+            const data = JSON.parse(reader.result);
+            const list = Array.isArray(data) ? data : data.projects;
+            if (!Array.isArray(list)) return alert('invalid calendar config file');
+            calProjects = list.map(p => ({
+                id: p.id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random())),
+                name: String(p.name || 'untitled'),
+                mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [String(p.name || 'untitled')],
+                start: p.start || todayStr(),
+                end: p.end || todayStr(),
+                goalHours: parseFloat(p.goalHours) || 0,
+                manualWorked: parseFloat(p.manualWorked) || 0,
+                excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+                doneDates: Array.isArray(p.doneDates) ? p.doneDates : [],
+                color: p.color || projColors[0]
+            }));
+            if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
+            saveCalState();
+            renderCalendar();
+        } catch (e) {
+            alert('failed to parse json config');
+            console.error(e);
+        }
+    };
+    reader.readAsText(file);
+}
+
+function switchTab(tab) {
+    const isCal = tab === 'calendar';
     const statsView = el('statsView');
     const calView = el('calendarView');
     const statsFooter = el('statsFooter');
+    const tabStats = el('tabStatsBtn');
+    const tabCal = el('tabCalendarBtn');
 
-    const switchTab = (tab) => {
-        const isCal = tab === 'calendar';
-        statsView.classList.toggle('hidden', isCal);
-        statsFooter.classList.toggle('hidden', isCal);
-        calView.classList.toggle('hidden', !isCal);
-        calView.classList.toggle('flex', isCal);
+    if (statsView) statsView.style.display = isCal ? 'none' : 'flex';
+    if (statsFooter) statsFooter.style.display = isCal ? 'none' : 'block';
+    if (calView) calView.style.display = isCal ? 'flex' : 'none';
 
+    if (tabStats) {
         tabStats.className = isCal
             ? 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors'
             : 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-900 text-white dark:bg-white dark:text-black transition-colors';
-
+    }
+    if (tabCal) {
         tabCal.className = isCal
             ? 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-900 text-white dark:bg-white dark:text-black transition-colors flex items-center gap-1'
             : 'px-2.5 py-1 h-7 rounded text-xs font-bold bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors flex items-center gap-1';
+    }
 
-        if (isCal) renderCalendar();
-    };
+    if (isCal) renderCalendar();
+}
 
-    tabStats.addEventListener('click', () => switchTab('stats'));
-    tabCal.addEventListener('click', () => switchTab('calendar'));
+function initCalendar() {
+    loadCalState();
 
-    el('calPrevMonth').addEventListener('click', () => {
+    el('tabStatsBtn')?.addEventListener('click', () => switchTab('stats'));
+    el('tabCalendarBtn')?.addEventListener('click', () => switchTab('calendar'));
+    el('calBackToStatsBtn')?.addEventListener('click', () => switchTab('stats'));
+
+    el('calPrevMonth')?.addEventListener('click', () => {
         calCursor.setMonth(calCursor.getMonth() - 1);
         renderCalendar();
     });
-    el('calNextMonth').addEventListener('click', () => {
+    el('calNextMonth')?.addEventListener('click', () => {
         calCursor.setMonth(calCursor.getMonth() + 1);
         renderCalendar();
     });
-    el('calSyncProjectsBtn').addEventListener('click', syncHackatimeProjects);
+    el('calSyncProjectsBtn')?.addEventListener('click', syncHackatimeProjects);
 
-    el('weightModeBtn').addEventListener('click', () => {
+    el('calExportBtn')?.addEventListener('click', exportCalConfig);
+    el('calImportBtn')?.addEventListener('click', () => el('calImportInput')?.click());
+    el('calImportInput')?.addEventListener('change', (e) => {
+        importCalConfig(e.target.files?.[0]);
+        e.target.value = '';
+    });
+
+    el('weightModeBtn')?.addEventListener('click', () => {
         calWeightMode = calWeightMode === 'project' ? 'total' : 'project';
         saveCalState();
         renderCalendar();
     });
 
-    el('addProjectBtn').addEventListener('click', () => openProjectModal(null));
-    el('closeProjModalBtn').addEventListener('click', () => el('projectModal').classList.add('hidden'));
-    el('closeDayModalBtn').addEventListener('click', () => el('dayModal').classList.add('hidden'));
+    el('addProjectBtn')?.addEventListener('click', () => openProjectModal(null));
+    el('closeProjModalBtn')?.addEventListener('click', () => el('projectModal').classList.add('hidden'));
+    el('closeDayModalBtn')?.addEventListener('click', () => el('dayModal').classList.add('hidden'));
 
-    el('projAddMappedBtn').addEventListener('click', () => {
+    el('projAddMappedBtn')?.addEventListener('click', () => {
         const val = el('projHackatimeSelect').value;
         if (!val) return;
         const input = el('projMappedInput');
@@ -650,21 +713,24 @@ function initCalendar() {
 
     // color swatches
     const picker = el('projColorPicker');
-    projColors.forEach(c => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'w-6 h-6 rounded-full border-2 border-transparent transition-transform';
-        btn.style.backgroundColor = c;
-        btn.dataset.color = c;
-        btn.addEventListener('click', () => {
-            selectedColor = c;
-            updateColorPickerUI();
+    if (picker) {
+        picker.innerHTML = '';
+        projColors.forEach(c => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'w-6 h-6 rounded-full border-2 border-transparent transition-transform';
+            btn.style.backgroundColor = c;
+            btn.dataset.color = c;
+            btn.addEventListener('click', () => {
+                selectedColor = c;
+                updateColorPickerUI();
+            });
+            picker.appendChild(btn);
         });
-        picker.appendChild(btn);
-    });
+    }
 
-    el('saveProjBtn').addEventListener('click', saveProjectFromModal);
-    el('deleteProjBtn').addEventListener('click', () => {
+    el('saveProjBtn')?.addEventListener('click', saveProjectFromModal);
+    el('deleteProjBtn')?.addEventListener('click', () => {
         if (!editingProjId) return;
         calProjects = calProjects.filter(p => p.id !== editingProjId);
         saveCalState();
@@ -726,6 +792,7 @@ function saveProjectFromModal() {
             goalHours,
             manualWorked,
             excludedDates: [],
+            doneDates: [],
             color: selectedColor
         });
     }
@@ -737,6 +804,7 @@ function saveProjectFromModal() {
 
 function populateHackatimeSelect() {
     const sel = el('projHackatimeSelect');
+    if (!sel) return;
     const names = Object.keys(calHackatimeHours).sort((a, b) => a.localeCompare(b));
     sel.innerHTML = '<option value="">pick from hackatime...</option>';
     names.forEach(n => {
@@ -765,7 +833,7 @@ async function syncHackatimeProjects() {
             calHackatimeHours = map;
             saveCalState();
             populateHackatimeSelect();
-            if (!el('calendarView').classList.contains('hidden')) renderCalendar();
+            if (el('calendarView').style.display === 'flex') renderCalendar();
         }
     } catch (e) {
         console.error('failed syncing hackatime projects:', e);
@@ -888,9 +956,10 @@ function renderCalendar() {
         calProjects.forEach(p => {
             if (ds >= p.start && ds <= p.end) {
                 const excluded = p.excludedDates.includes(ds);
+                const done = p.doneDates.includes(ds);
                 const rate = excluded ? 0 : getDailyRate(p);
                 dayTotal += rate;
-                items.push({ p, excluded, rate });
+                items.push({ p, excluded, done, rate });
             }
         });
 
@@ -901,18 +970,32 @@ function renderCalendar() {
         cell.appendChild(top);
 
         if (calWeightMode === 'project') {
-            items.forEach(({ p, excluded, rate }) => {
+            items.forEach(({ p, excluded, done, rate }) => {
                 const row = document.createElement('div');
-                row.className = `truncate px-1 py-0.5 rounded text-[10px] flex justify-between gap-1 ${excluded ? 'line-through opacity-40' : ''}`;
+                row.className = `truncate px-1 py-0.5 rounded text-[10px] flex justify-between gap-1 ${excluded || done ? 'line-through opacity-50' : ''}`;
                 row.style.backgroundColor = excluded ? 'transparent' : `${p.color}22`;
                 row.style.color = excluded ? '#71717a' : p.color;
-                row.innerHTML = `<span class="truncate">${p.name}</span><span>${excluded ? 'off' : fmtHrs(rate)}</span>`;
+                row.innerHTML = `<span class="truncate">${done ? '✓ ' : ''}${p.name}</span><span>${excluded ? 'off' : fmtHrs(rate)}</span>`;
                 cell.appendChild(row);
             });
         } else if (!isPast && activeDaySet.has(ds) && totalDailyRate > 0) {
+            const activeItems = items.filter(x => !x.excluded);
+            const sumRates = activeItems.reduce((acc, x) => acc + x.rate, 0);
+            const barWrap = document.createElement('div');
+            barWrap.className = 'w-full h-2 rounded-full overflow-hidden flex bg-zinc-200 dark:bg-zinc-900 mt-auto';
+            activeItems.forEach(({ p, rate }) => {
+                const seg = document.createElement('div');
+                const w = sumRates > 0 ? (rate / sumRates) * 100 : 100 / Math.max(1, activeItems.length);
+                seg.style.width = `${w}%`;
+                seg.style.backgroundColor = p.color;
+                seg.title = `${p.name}: ${fmtHrs(rate)}`;
+                barWrap.appendChild(seg);
+            });
+            cell.appendChild(barWrap);
+
             const pill = document.createElement('div');
             pill.className = 'px-1 py-0.5 rounded text-[10px] bg-zinc-200 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 text-center font-medium';
-            pill.textContent = `${items.filter(x => !x.excluded).length} active`;
+            pill.textContent = `${activeItems.length} active`;
             cell.appendChild(pill);
         }
 
@@ -931,23 +1014,33 @@ function openDayModal(ds) {
     } else {
         active.forEach(p => {
             const excluded = p.excludedDates.includes(ds);
+            const done = p.doneDates.includes(ds);
             const row = document.createElement('div');
-            row.className = 'flex items-center justify-between p-2 rounded border border-zinc-200 dark:border-zinc-800';
+            row.className = 'flex items-center justify-between gap-2 p-2 rounded border border-zinc-200 dark:border-zinc-800';
             row.innerHTML = `
-                <div class="flex items-center gap-2 text-xs font-bold">
-                    <span class="w-2.5 h-2.5 rounded-full" style="background:${p.color}"></span>
-                    <span class="${excluded ? 'line-through text-zinc-500' : ''}">${p.name}</span>
+                <div class="flex items-center gap-2 text-xs font-bold min-w-0">
+                    <span class="w-2.5 h-2.5 rounded-full flex-shrink-0" style="background:${p.color}"></span>
+                    <span class="truncate ${excluded || done ? 'line-through text-zinc-500' : ''}">${p.name}</span>
                 </div>
-                <button class="px-2.5 py-1 rounded text-[11px] font-bold ${excluded ? 'bg-zinc-800 text-zinc-400' : 'bg-cyan-500/20 text-cyan-400'}">
-                    ${excluded ? 'Excluded' : 'Active'}
-                </button>
+                <div class="flex items-center gap-1 flex-shrink-0">
+                    <button data-act="done" type="button" class="px-2 py-1 rounded text-[11px] font-bold ${done ? 'bg-green-500/20 text-green-400' : 'bg-zinc-800 text-zinc-400'}">
+                        ${done ? '✓ Done' : 'Done'}
+                    </button>
+                    <button data-act="excl" type="button" class="px-2 py-1 rounded text-[11px] font-bold ${excluded ? 'bg-zinc-800 text-zinc-400' : 'bg-cyan-500/20 text-cyan-400'}">
+                        ${excluded ? 'Excluded' : 'Active'}
+                    </button>
+                </div>
             `;
-            row.querySelector('button').addEventListener('click', () => {
-                if (excluded) {
-                    p.excludedDates = p.excludedDates.filter(dStr => dStr !== ds);
-                } else {
-                    p.excludedDates.push(ds);
-                }
+            row.querySelector('[data-act="done"]').addEventListener('click', () => {
+                if (done) p.doneDates = p.doneDates.filter(dStr => dStr !== ds);
+                else p.doneDates.push(ds);
+                saveCalState();
+                renderCalendar();
+                openDayModal(ds);
+            });
+            row.querySelector('[data-act="excl"]').addEventListener('click', () => {
+                if (excluded) p.excludedDates = p.excludedDates.filter(dStr => dStr !== ds);
+                else p.excludedDates.push(ds);
                 saveCalState();
                 renderCalendar();
                 openDayModal(ds);
