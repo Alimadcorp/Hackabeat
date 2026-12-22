@@ -1127,7 +1127,7 @@ function renderCalendar() {
 
     for (let i = 0; i < firstDay; i++) {
         const blank = document.createElement('div');
-        blank.className = 'min-h-[82px] rounded bg-zinc-100/40 dark:bg-zinc-950/40 border border-transparent';
+        blank.className = 'min-h-[68px] sm:min-h-[82px] rounded bg-zinc-100/40 dark:bg-zinc-950/40 border border-transparent';
         grid.appendChild(blank);
     }
 
@@ -1137,7 +1137,7 @@ function renderCalendar() {
         const isPast = ds < tStr;
 
         const cell = document.createElement('div');
-        cell.className = `min-h-[82px] p-1.5 rounded border text-[11px] flex flex-col gap-1 cursor-pointer transition-colors ${
+        cell.className = `min-h-[68px] sm:min-h-[82px] p-1.5 rounded border text-[11px] flex flex-col gap-1 cursor-pointer transition-colors ${
             isToday
                 ? 'border-cyan-500 bg-cyan-500/5'
                 : 'border-zinc-200 dark:border-zinc-900 bg-zinc-50 dark:bg-zinc-950 hover:border-zinc-400 dark:hover:border-zinc-700'

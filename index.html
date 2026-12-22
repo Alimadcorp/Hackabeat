@@ -38,7 +38,7 @@
 </head>
 
 <body
-    class="bg-theme-light dark:bg-theme-dark text-zinc-900 dark:text-zinc-100 h-screen overflow-hidden transition-colors duration-200 font-sans flex flex-col justify-between p-4 select-none">
+    class="bg-theme-light dark:bg-theme-dark text-zinc-900 dark:text-zinc-100 h-[100dvh] overflow-hidden transition-colors duration-200 font-sans flex flex-col justify-between p-4 select-none">
     <div id="flashContainer" class="fixed inset-0 pointer-events-none transition-colors duration-50 z-40"></div>
 
     <header
@@ -234,23 +234,25 @@
     </section>
 
     <section id="calendarView" style="display:none;"
-        class="w-full flex-grow flex-col max-w-6xl mx-auto overflow-y-auto px-2 py-3 gap-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-900 pb-3">
-            <div class="flex items-center gap-2 flex-wrap">
-                <button id="calBackToStatsBtn" type="button"
-                    class="px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
-                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
-                    Stats
-                </button>
-                <button id="calPrevMonth" type="button"
-                    class="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900">
-                    <i data-lucide="chevron-left" class="w-4 h-4"></i>
-                </button>
-                <h2 id="calMonthLabel" class="font-bold text-base min-w-[140px] text-center">Month Year</h2>
-                <button id="calNextMonth" type="button"
-                    class="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900">
-                    <i data-lucide="chevron-right" class="w-4 h-4"></i>
-                </button>
+        class="w-full flex-grow flex-col max-w-6xl mx-auto overflow-y-auto px-1 sm:px-2 py-2 sm:py-3 gap-3 sm:gap-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-900 pb-3">
+            <div class="flex items-center justify-between sm:justify-start gap-1.5 w-full sm:w-auto">
+                <div class="flex items-center gap-1.5">
+                    <button id="calBackToStatsBtn" type="button"
+                        class="px-2 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
+                        <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
+                        <span class="hidden xs:inline">Stats</span>
+                    </button>
+                    <button id="calPrevMonth" type="button"
+                        class="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900">
+                        <i data-lucide="chevron-left" class="w-4 h-4"></i>
+                    </button>
+                    <h2 id="calMonthLabel" class="font-bold text-sm sm:text-base min-w-[115px] sm:min-w-[140px] text-center">Month Year</h2>
+                    <button id="calNextMonth" type="button"
+                        class="p-1.5 rounded border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900">
+                        <i data-lucide="chevron-right" class="w-4 h-4"></i>
+                    </button>
+                </div>
                 <button id="calSyncProjectsBtn" type="button" title="sync project hours from hackatime"
                     class="px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1.5">
                     <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
@@ -258,39 +260,39 @@
                 </button>
             </div>
 
-            <div class="flex items-center gap-2 flex-wrap">
+            <div class="flex items-center gap-1.5 flex-wrap w-full sm:w-auto">
                 <button id="calExportBtn" type="button" title="download calendar config as json"
-                    class="px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
+                    class="px-2 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
                     <i data-lucide="download" class="w-3.5 h-3.5"></i>
                     <span class="hidden sm:inline">Export</span>
                 </button>
                 <button id="calImportBtn" type="button" title="load calendar config from json"
-                    class="px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
+                    class="px-2 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
                     <i data-lucide="upload" class="w-3.5 h-3.5"></i>
                     <span class="hidden sm:inline">Import</span>
                 </button>
                 <input id="calImportInput" type="file" accept="application/json,.json" class="hidden">
 
                 <button id="weightModeBtn" type="button"
-                    class="px-3 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-bold bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
+                    class="flex-1 sm:flex-none px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-bold bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
                     title="toggle between per-project daily rates or combined total time rate">
                     Mode: Per-Project
                 </button>
                 <button id="addProjectBtn" type="button"
-                    class="px-3 py-1.5 rounded bg-zinc-900 text-white dark:bg-white dark:text-black text-xs font-bold hover:opacity-90 transition-opacity flex items-center gap-1">
+                    class="flex-1 sm:flex-none justify-center px-2.5 py-1.5 rounded bg-zinc-900 text-white dark:bg-white dark:text-black text-xs font-bold hover:opacity-90 transition-opacity flex items-center gap-1">
                     <i data-lucide="plus" class="w-3.5 h-3.5"></i>
-                    Add Project
+                    Add
                 </button>
             </div>
         </div>
-
         <div id="calProjectList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"></div>
-
-        <div class="w-full">
-            <div class="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-zinc-500 mb-1">
-                <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
+        <div class="w-full overflow-x-auto pb-2 -mx-1 px-1">
+            <div class="min-w-[560px]">
+                <div class="grid grid-cols-7 gap-1 text-center text-[10px] sm:text-[11px] font-bold text-zinc-500 mb-1">
+                    <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
+                </div>
+                <div id="calGrid" class="grid grid-cols-7 gap-1"></div>
             </div>
-            <div id="calGrid" class="grid grid-cols-7 gap-1"></div>
         </div>
     </section>
 
