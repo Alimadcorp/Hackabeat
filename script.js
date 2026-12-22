@@ -304,6 +304,7 @@ function loadCfg() {
             d.setupModal.classList.add('hidden');
             sync(['actual', 'streak', 'heartbeat', 'potential', 'lb']);
             syncHackatimeProjects();
+            loadCalFromKV();
             syncLive();
             syncHackers();
             setTimeout(() => sync(['lb']), 2 * 60 * 1000);
@@ -634,6 +635,99 @@ function fmtHrs(h) {
 let calTodayProjectSec = {};
 let calHackatimeRangeHours = {};
 
+const KV_URL = 'https://kv.alimad.co';
+const KV_KEY = 'hackabeat';
+let kvSaveTimer = null;
+
+function getKvPath() {
+    const id = String(cfg.uid || cfg.username || '').replace(/[^A-Za-z0-9_-]/g, '_');
+    return id ? `/calendars/${id}` : null;
+}
+
+function setKvStatus(text) {
+    const s = el('calSyncStatus');
+    if (s) s.textContent = text;
+}
+
+async function ensureKvKey() {
+    try {
+        await fetch(`${KV_URL}/create`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: KV_KEY, master: 'hackabeat-master-change-me', read: '', write: '', depth: 5 })
+        });
+    } catch { }
+}
+
+async function loadCalFromKV() {
+    const path = getKvPath();
+    if (!path) return;
+    setKvStatus('syncing...');
+    try {
+        const res = await fetch(`${KV_URL}/get?key=${encodeURIComponent(KV_KEY)}&path=${encodeURIComponent(path)}`);
+        if (res.status === 404) {
+            setKvStatus(calProjects.length ? 'local only' : 'new');
+            return;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const data = json?.data ?? json?.value ?? json;
+        if (data && Array.isArray(data.projects)) {
+            calProjects = data.projects.map(p => ({
+                ...p,
+                mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
+                excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+                countFrom: p.countFrom || ''
+            }));
+            if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
+            localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
+            localStorage.setItem('h_cal_mode', calWeightMode);
+            if (el('calendarView')?.style.display === 'flex') renderCalendar();
+            setKvStatus('synced');
+        }
+    } catch (e) {
+        console.warn('kv load failed:', e);
+        setKvStatus('offline');
+    }
+}
+
+function pushCalToKV() {
+    const path = getKvPath();
+    if (!path) return;
+    clearTimeout(kvSaveTimer);
+    setKvStatus('saving...');
+    kvSaveTimer = setTimeout(async () => {
+        try {
+            const payload = {
+                key: KV_KEY,
+                path,
+                ts: Date.now(),
+                value: {
+                    mode: calWeightMode,
+                    projects: calProjects
+                }
+            };
+            let res = await fetch(`${KV_URL}/set`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (res.status === 404) {
+                await ensureKvKey();
+                res = await fetch(`${KV_URL}/set`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+            }
+            setKvStatus(res.ok ? 'synced' : `err ${res.status}`);
+        } catch (e) {
+            console.warn('kv save failed:', e);
+            setKvStatus('offline');
+        }
+    }, 400);
+}
+
 function loadCalState() {
     try {
         const rawProj = JSON.parse(localStorage.getItem('h_cal_projects') || '[]');
@@ -659,6 +753,7 @@ function saveCalState() {
     localStorage.setItem('h_cal_ht_hours', JSON.stringify(calHackatimeHours));
     localStorage.setItem('h_cal_ht_range', JSON.stringify(calHackatimeRangeHours));
     localStorage.setItem('h_cal_mode', calWeightMode);
+    pushCalToKV();
 }
 
 function exportCalConfig() {
@@ -739,6 +834,7 @@ function switchTab(tab) {
 
 function initCalendar() {
     loadCalState();
+    loadCalFromKV();
 
     el('tabStatsBtn')?.addEventListener('click', () => switchTab('stats'));
     el('tabCalendarBtn')?.addEventListener('click', () => switchTab('calendar'));
@@ -755,13 +851,6 @@ function initCalendar() {
     el('calSyncProjectsBtn')?.addEventListener('click', async () => {
         await Promise.all([syncHackatimeProjects(), syncTodayProjectHours()]);
         renderCalendar();
-    });
-
-    el('calExportBtn')?.addEventListener('click', exportCalConfig);
-    el('calImportBtn')?.addEventListener('click', () => el('calImportInput')?.click());
-    el('calImportInput')?.addEventListener('change', (e) => {
-        importCalConfig(e.target.files?.[0]);
-        e.target.value = '';
     });
 
     el('weightModeBtn')?.addEventListener('click', () => {

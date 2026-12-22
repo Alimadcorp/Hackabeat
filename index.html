@@ -261,17 +261,7 @@
             </div>
 
             <div class="flex items-center gap-1.5 flex-wrap w-full sm:w-auto">
-                <button id="calExportBtn" type="button" title="download calendar config as json"
-                    class="px-2 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
-                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
-                    <span class="hidden sm:inline">Export</span>
-                </button>
-                <button id="calImportBtn" type="button" title="load calendar config from json"
-                    class="px-2 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900 flex items-center gap-1">
-                    <i data-lucide="upload" class="w-3.5 h-3.5"></i>
-                    <span class="hidden sm:inline">Import</span>
-                </button>
-                <input id="calImportInput" type="file" accept="application/json,.json" class="hidden">
+                <span id="calSyncStatus" class="text-[11px] text-zinc-500 hidden sm:inline"></span>
 
                 <button id="weightModeBtn" type="button"
                     class="flex-1 sm:flex-none px-2.5 py-1.5 rounded border border-zinc-200 dark:border-zinc-800 text-xs font-bold bg-zinc-100 dark:bg-zinc-900 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
