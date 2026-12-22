@@ -36,6 +36,10 @@ Check your **username** at https://hackatime.hackclub.com/my/settings#user_usern
 
 Get your Hackatime Api Key, the one you setup your VSCode with, visible here https://hackatime.hackclub.com/my/settings/setup#user_config_file
 
+## Use of AI
+
+Gemini Helium was used in the development of this webapp.
+
 A project by Muhammad Ali
 
 :3

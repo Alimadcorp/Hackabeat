@@ -363,6 +363,11 @@
                 <div id="projColorPicker" class="flex gap-2"></div>
             </div>
 
+            <button id="openWeightPainterBtn" type="button"
+                class="hidden px-3 py-2.5 rounded border border-zinc-300 dark:border-zinc-700 text-xs font-bold hover:bg-zinc-200 dark:hover:bg-zinc-800">
+                Weights
+            </button>
+
             <div class="flex gap-2 pt-2">
                 <button id="deleteProjBtn" type="button"
                     class="hidden px-4 py-2.5 rounded border border-red-500/40 text-red-500 text-xs font-bold hover:bg-red-500/10">Delete</button>
@@ -384,6 +389,54 @@
             </div>
             <p class="text-xs text-zinc-500">Have a day off?</p>
             <div id="dayModalBody" class="space-y-2 max-h-72 overflow-y-auto"></div>
+        </div>
+    </div>
+
+    <div id="weightModal"
+        class="hidden fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 z-50">
+        <div
+            class="bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 max-w-2xl w-full p-4 sm:p-6 rounded-xl space-y-4 max-h-[92vh] overflow-y-auto">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 id="weightModalTitle" class="text-base font-bold">Weight Painter</h2>
+                    <p id="weightModalSub" class="text-[11px] text-zinc-500">Drag across days to paint weights. Total remaining hours stay exact.</p>
+                </div>
+                <button id="closeWeightModalBtn" type="button" class="text-zinc-500 hover:text-zinc-200">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100/50 dark:bg-zinc-900/40 text-xs">
+                <div class="flex items-center gap-1" id="wpModeBtns">
+                    <button type="button" data-wp-mode="add" class="px-2.5 py-1 rounded font-bold bg-zinc-900 text-white dark:bg-white dark:text-black">+ Add</button>
+                    <button type="button" data-wp-mode="sub" class="px-2.5 py-1 rounded font-bold bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">- Sub</button>
+                    <button type="button" data-wp-mode="set" class="px-2.5 py-1 rounded font-bold bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400">= Set</button>
+                </div>
+
+                <label class="flex items-center gap-1.5 ml-1">
+                    <span class="text-zinc-500">Val</span>
+                    <input id="wpValueInput" type="number" step="0.1" min="0" max="10" value="0.5"
+                        class="w-16 bg-transparent border border-zinc-300 dark:border-zinc-700 px-1.5 py-0.5 rounded text-xs">
+                </label>
+
+                <button id="wpPropToggle" type="button"
+                    class="px-2.5 py-1 rounded font-bold border border-zinc-300 dark:border-zinc-700 text-zinc-500">
+                    Proportional: Off
+                </button>
+
+                <label class="flex items-center gap-1.5">
+                    <span class="text-zinc-500">Radius</span>
+                    <input id="wpRadiusInput" type="range" min="1" max="10" value="3" class="w-20 accent-cyan-400">
+                    <span id="wpRadiusVal" class="w-4 text-center font-mono">3</span>
+                </label>
+
+                <button id="wpResetBtn" type="button"
+                    class="ml-auto px-2 py-1 rounded border border-zinc-300 dark:border-zinc-700 text-[11px] hover:bg-zinc-200 dark:hover:bg-zinc-800">
+                    Reset all to 1.0
+                </button>
+            </div>
+
+            <div id="wpMonthsContainer" class="space-y-4"></div>
         </div>
     </div>
 

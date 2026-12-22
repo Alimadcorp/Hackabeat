@@ -659,36 +659,55 @@ async function ensureKvKey() {
     } catch { }
 }
 
-async function loadCalFromKV() {
+let kvSocket = null;
+let kvReconnectTimer = null;
+
+function connectKvSocket() {
     const path = getKvPath();
     if (!path) return;
-    setKvStatus('syncing...');
+    if (kvSocket && (kvSocket.readyState === WebSocket.OPEN || kvSocket.readyState === WebSocket.CONNECTING)) return;
+
     try {
-        const res = await fetch(`${KV_URL}/get?key=${encodeURIComponent(KV_KEY)}&path=${encodeURIComponent(path)}`);
-        if (res.status === 404) {
-            setKvStatus(calProjects.length ? 'local only' : 'new');
-            return;
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        const data = json?.data ?? json?.value ?? json;
-        if (data && Array.isArray(data.projects)) {
-            calProjects = data.projects.map(p => ({
-                ...p,
-                mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
-                excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
-                countFrom: p.countFrom || ''
-            }));
-            if (data.mode === 'project' || data.mode === 'total') calWeightMode = data.mode;
-            localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
-            localStorage.setItem('h_cal_mode', calWeightMode);
-            if (el('calendarView')?.style.display === 'flex') renderCalendar();
-            setKvStatus('synced');
-        }
+        kvSocket = new WebSocket('wss://kv.alimad.co/socket');
     } catch (e) {
-        console.warn('kv load failed:', e);
-        setKvStatus('offline');
+        console.warn('kv ws init failed:', e);
+        return;
     }
+
+    kvSocket.onopen = () => {
+        setKvStatus('ws live');
+        kvSocket.send(JSON.stringify({
+            type: 'subscribe',
+            body: { keys: [{ key: KV_KEY, path }] }
+        }));
+    };
+
+    kvSocket.onmessage = (ev) => {
+        try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === 'update' && msg.data && Array.isArray(msg.data.projects)) {
+                calProjects = msg.data.projects.map(p => ({
+                    ...p,
+                    mapped: Array.isArray(p.mapped) && p.mapped.length ? p.mapped : [p.name],
+                    excludedDates: Array.isArray(p.excludedDates) ? p.excludedDates : [],
+                    weights: p.weights && typeof p.weights === 'object' ? p.weights : {},
+                    countFrom: p.countFrom || ''
+                }));
+                if (msg.data.mode === 'project' || msg.data.mode === 'total') calWeightMode = msg.data.mode;
+                localStorage.setItem('h_cal_projects', JSON.stringify(calProjects));
+                localStorage.setItem('h_cal_mode', calWeightMode);
+                if (el('calendarView')?.style.display === 'flex') renderCalendar();
+                if (!el('weightModal')?.classList.contains('hidden')) renderWeightPainter();
+                setKvStatus('synced');
+            }
+        } catch { }
+    };
+
+    kvSocket.onclose = () => {
+        setKvStatus('offline');
+        clearTimeout(kvReconnectTimer);
+        kvReconnectTimer = setTimeout(connectKvSocket, 5000);
+    };
 }
 
 function pushCalToKV() {
@@ -697,27 +716,34 @@ function pushCalToKV() {
     clearTimeout(kvSaveTimer);
     setKvStatus('saving...');
     kvSaveTimer = setTimeout(async () => {
+        const body = {
+            key: KV_KEY,
+            path,
+            ts: Date.now(),
+            value: {
+                mode: calWeightMode,
+                projects: calProjects
+            }
+        };
+
+        if (kvSocket && kvSocket.readyState === WebSocket.OPEN) {
+            kvSocket.send(JSON.stringify({ type: 'set', ts: body.ts, body }));
+            setKvStatus('synced');
+            return;
+        }
+
         try {
-            const payload = {
-                key: KV_KEY,
-                path,
-                ts: Date.now(),
-                value: {
-                    mode: calWeightMode,
-                    projects: calProjects
-                }
-            };
             let res = await fetch(`${KV_URL}/set`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(body)
             });
             if (res.status === 404) {
                 await ensureKvKey();
                 res = await fetch(`${KV_URL}/set`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
+                    body: JSON.stringify(body)
                 });
             }
             setKvStatus(res.ok ? 'synced' : `err ${res.status}`);
@@ -725,7 +751,7 @@ function pushCalToKV() {
             console.warn('kv save failed:', e);
             setKvStatus('offline');
         }
-    }, 400);
+    }, 300);
 }
 
 function loadCalState() {
@@ -906,6 +932,8 @@ function initCalendar() {
         el('projectModal').classList.add('hidden');
         renderCalendar();
     });
+
+    initWeightPainter();
 }
 
 function updateColorPickerUI() {
@@ -922,6 +950,7 @@ function openProjectModal(projId) {
     el('projModalTitle').textContent = p ? 'Edit Project' : 'Add Project';
     el('projNameInput').value = p ? p.name : '';
     el('projMappedInput').value = p ? p.mapped.join(', ') : '';
+    el('openWeightPainterBtn')?.classList.toggle('hidden', !p);
     const startVal = p ? p.start : todayStr();
     const defEnd = new Date();
     defEnd.setDate(defEnd.getDate() + 14);
@@ -1151,12 +1180,24 @@ function getActiveDays(proj, fromToday = false) {
     return days;
 }
 
-function getDailyRate(proj) {
+function getProjectWeight(proj, ds) {
+    if (proj.excludedDates.includes(ds)) return 0;
+    const w = proj.weights?.[ds];
+    return typeof w === 'number' && w >= 0 ? w : 1.0;
+}
+
+function getDailyRate(proj, ds = todayStr()) {
+    if (proj.excludedDates.includes(ds)) return 0;
     const worked = getWorkedHours(proj);
     const rem = Math.max(0, proj.goalHours - worked);
     const days = getActiveDays(proj, true);
     if (days.length === 0) return 0;
-    return rem / days.length;
+
+    const totalWeight = days.reduce((acc, dStr) => acc + getProjectWeight(proj, dStr), 0);
+    if (totalWeight <= 0) return rem / days.length;
+
+    if (!days.includes(ds)) return 0;
+    return rem * (getProjectWeight(proj, ds) / totalWeight);
 }
 
 function renderCalendar() {
@@ -1325,4 +1366,185 @@ function openDayModal(ds) {
     }
 
     el('dayModal').classList.remove('hidden');
+}
+
+let wpProjId = null;
+let wpMode = 'add';
+let wpProp = false;
+let wpPainting = false;
+
+function initWeightPainter() {
+    el('openWeightPainterBtn')?.addEventListener('click', () => {
+        if (!editingProjId) return;
+        el('projectModal').classList.add('hidden');
+        openWeightPainter(editingProjId);
+    });
+
+    el('closeWeightModalBtn')?.addEventListener('click', () => {
+        el('weightModal').classList.add('hidden');
+        renderCalendar();
+    });
+
+    el('wpModeBtns')?.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            wpMode = btn.dataset.wpMode;
+            el('wpModeBtns').querySelectorAll('button').forEach(b => {
+                const active = b.dataset.wpMode === wpMode;
+                b.className = active
+                    ? 'px-2.5 py-1 rounded font-bold bg-zinc-900 text-white dark:bg-white dark:text-black'
+                    : 'px-2.5 py-1 rounded font-bold bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400';
+            });
+        });
+    });
+
+    el('wpPropToggle')?.addEventListener('click', () => {
+        wpProp = !wpProp;
+        const b = el('wpPropToggle');
+        b.textContent = `Proportional: ${wpProp ? 'On' : 'Off'}`;
+        b.className = wpProp
+            ? 'px-2.5 py-1 rounded font-bold border border-cyan-500 text-cyan-400 bg-cyan-500/10'
+            : 'px-2.5 py-1 rounded font-bold border border-zinc-300 dark:border-zinc-700 text-zinc-500';
+    });
+
+    el('wpRadiusInput')?.addEventListener('input', (e) => {
+        el('wpRadiusVal').textContent = e.target.value;
+    });
+
+    el('wpResetBtn')?.addEventListener('click', () => {
+        const p = calProjects.find(x => x.id === wpProjId);
+        if (!p) return;
+        p.weights = {};
+        saveCalState();
+        renderWeightPainter();
+    });
+
+    window.addEventListener('pointerup', () => { wpPainting = false; });
+}
+
+function openWeightPainter(projId) {
+    wpProjId = projId;
+    const p = calProjects.find(x => x.id === projId);
+    if (!p) return;
+    if (!p.weights) p.weights = {};
+    el('weightModalTitle').textContent = `Weight Painter — ${p.name}`;
+    el('weightModal').classList.remove('hidden');
+    renderWeightPainter();
+}
+
+function applyWeightBrush(proj, targetDs) {
+    if (!proj.weights) proj.weights = {};
+    const val = Math.max(0, parseFloat(el('wpValueInput').value) || 0);
+    const radius = parseInt(el('wpRadiusInput').value) || 3;
+    const targetTime = new Date(targetDs + 'T00:00:00').getTime();
+
+    const applyTo = (ds, factor) => {
+        if (proj.excludedDates.includes(ds)) return;
+        const cur = getProjectWeight(proj, ds);
+        let next = cur;
+        if (wpMode === 'add') next = cur + val * factor;
+        else if (wpMode === 'sub') next = Math.max(0, cur - val * factor);
+        else if (wpMode === 'set') next = cur + (val - cur) * factor;
+        proj.weights[ds] = Math.round(next * 100) / 100;
+    };
+
+    if (!wpProp) {
+        applyTo(targetDs, 1);
+    } else {
+        const startT = new Date(proj.start + 'T00:00:00');
+        const endT = new Date(proj.end + 'T00:00:00');
+        for (let cur = new Date(startT); cur <= endT; cur.setDate(cur.getDate() + 1)) {
+            const ds = toDateStr(cur);
+            const distDays = Math.abs((cur.getTime() - targetTime) / 86400000);
+            if (distDays <= radius) {
+                const factor = 1 - Math.pow(distDays / (radius + 1), 2);
+                applyTo(ds, factor);
+            }
+        }
+    }
+
+    saveCalState();
+    renderWeightPainter();
+}
+
+function renderWeightPainter() {
+    const p = calProjects.find(x => x.id === wpProjId);
+    const wrap = el('wpMonthsContainer');
+    if (!p || !wrap) return;
+    wrap.innerHTML = '';
+
+    const rem = Math.max(0, p.goalHours - getWorkedHours(p));
+    el('weightModalSub').textContent = `Remaining: ${fmtHrs(rem)} · Drag pixels to paint weights (excluded days stay 0).`;
+
+    const start = new Date(p.start + 'T00:00:00');
+    const end = new Date(p.end + 'T00:00:00');
+    const cursor = new Date(start.getFullYear(), start.getMonth(), 1);
+    const endMonth = new Date(end.getFullYear(), end.getMonth(), 1);
+
+    const activeDays = getActiveDays(p, false);
+    const maxW = Math.max(1, ...activeDays.map(ds => getProjectWeight(p, ds)));
+
+    while (cursor <= endMonth) {
+        const y = cursor.getFullYear();
+        const m = cursor.getMonth();
+        const monthBox = document.createElement('div');
+        monthBox.className = 'space-y-1.5';
+
+        const title = document.createElement('div');
+        title.className = 'text-xs font-bold text-zinc-400';
+        title.textContent = cursor.toLocaleDateString([], { month: 'long', year: 'numeric' });
+        monthBox.appendChild(title);
+
+        const grid = document.createElement('div');
+        grid.className = 'grid grid-cols-7 gap-1 select-none touch-none';
+
+        const firstDay = new Date(y, m, 1).getDay();
+        const daysInMonth = new Date(y, m + 1, 0).getDate();
+
+        for (let i = 0; i < firstDay; i++) {
+            const b = document.createElement('div');
+            b.className = 'aspect-square';
+            grid.appendChild(b);
+        }
+
+        for (let day = 1; day <= daysInMonth; day++) {
+            const ds = toDateStr(new Date(y, m, day));
+            const inSpan = ds >= p.start && ds <= p.end;
+            const excluded = p.excludedDates.includes(ds);
+            const w = inSpan ? getProjectWeight(p, ds) : 0;
+            const hrs = inSpan ? getDailyRate(p, ds) : 0;
+            const alpha = inSpan && !excluded && maxW > 0 ? Math.max(0.08, Math.min(1, w / maxW)) : 0;
+
+            const cell = document.createElement('div');
+            cell.className = `aspect-square rounded border flex flex-col items-center justify-center text-[10px] font-mono leading-tight transition-colors ${
+                inSpan
+                    ? (excluded ? 'border-zinc-800 bg-zinc-900/30 text-zinc-600 line-through' : 'border-zinc-700/60 cursor-crosshair text-zinc-100')
+                    : 'border-transparent bg-zinc-900/20 text-zinc-700 pointer-events-none'
+            }`;
+            if (inSpan && !excluded) {
+                cell.style.backgroundColor = `${p.color}${Math.round(alpha * 220).toString(16).padStart(2, '0')}`;
+            }
+
+            cell.innerHTML = inSpan
+                ? `<span class="font-bold">${day}</span><span class="text-[9px] opacity-85">${excluded ? 'off' : w.toFixed(1)}</span>`
+                : `<span>${day}</span>`;
+            if (inSpan) cell.title = `${ds} · w=${w.toFixed(2)} · ${fmtHrs(hrs)}`;
+
+            if (inSpan && !excluded) {
+                cell.addEventListener('pointerdown', (e) => {
+                    e.preventDefault();
+                    wpPainting = true;
+                    applyWeightBrush(p, ds);
+                });
+                cell.addEventListener('pointerenter', () => {
+                    if (wpPainting) applyWeightBrush(p, ds);
+                });
+            }
+
+            grid.appendChild(cell);
+        }
+
+        monthBox.appendChild(grid);
+        wrap.appendChild(monthBox);
+        cursor.setMonth(cursor.getMonth() + 1);
+    }
 }
